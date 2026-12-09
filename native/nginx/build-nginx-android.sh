@@ -167,6 +167,7 @@ feat_path.write_text(feat_src_new)
 PYEOF
 
 # Disable features unavailable on Android Bionic API 26 (glob, crypt, crypt_r, sys_nerr)
+# and remove -lpthread because pthread is built into Android Bionic libc
 python3 - <<'PYEOF'
 from pathlib import Path
 unix_path = Path("auto/unix")
@@ -176,7 +177,14 @@ unix_src = unix_src.replace('ngx_feature="_sys_nerr"', 'ngx_feature="_sys_nerr_d
 unix_src = unix_src.replace('ngx_feature="glob()"', 'ngx_feature="glob_disabled_api26"')
 unix_src = unix_src.replace('ngx_feature="crypt_r()"', 'ngx_feature="crypt_r_disabled_android"')
 unix_src = unix_src.replace('ngx_feature="crypt()"', 'ngx_feature="crypt_disabled_android"')
+unix_src = unix_src.replace('-lpthread', '')
 unix_path.write_text(unix_src)
+
+threads_path = Path("auto/threads")
+threads_src = threads_path.read_text()
+threads_src = threads_src.replace('CORE_LIBS="$CORE_LIBS -lpthread"', '# pthread is built into Android Bionic libc')
+threads_src = threads_src.replace('NGX_LIBPTHREAD="-lpthread"', 'NGX_LIBPTHREAD=""')
+threads_path.write_text(threads_src)
 PYEOF
 
 # Provide PCRE2, OpenSSL & zlib via staged include/lib flags directly
