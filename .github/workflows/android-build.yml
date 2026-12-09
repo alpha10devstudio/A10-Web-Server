@@ -33,6 +33,13 @@ jobs:
             build-essential curl ca-certificates perl make file \
             autoconf automake libtool pkg-config xz-utils
 
+      - name: Set up JDK 17
+        if: steps.cache-nginx.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - name: Setup Android SDK & NDK
         if: steps.cache-nginx.outputs.cache-hit != 'true'
         uses: android-actions/setup-android@v3
