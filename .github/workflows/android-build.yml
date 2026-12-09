@@ -132,7 +132,7 @@ jobs:
       - name: Check Release Signing Secrets Availability
         id: signing-check
         env:
-          HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' || secrets.KEYSTORE_BASE64 != '' }}
           HAS_STORE_PW: ${{ secrets.KEYSTORE_PASSWORD != '' }}
           HAS_ALIAS: ${{ secrets.KEY_ALIAS != '' }}
           HAS_KEY_PW: ${{ secrets.KEY_PASSWORD != '' }}
@@ -147,14 +147,16 @@ jobs:
       - name: Decode Release Keystore & Assemble Signed Release APK
         if: steps.signing-check.outputs.enabled == 'true'
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           KEYSTORE_TMP="${RUNNER_TEMP}/a10-release.keystore"
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_TMP"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_TMP"
+          test -s "$KEYSTORE_TMP"
           A10_RELEASE_KEYSTORE="$KEYSTORE_TMP" gradle assembleRelease --no-daemon
+          test -f app/build/outputs/apk/release/app-release.apk
           "${ANDROID_HOME}/build-tools/34.0.0/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
 
       - name: Clean up temporary keystore
