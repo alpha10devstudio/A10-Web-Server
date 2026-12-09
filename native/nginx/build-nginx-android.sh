@@ -96,10 +96,14 @@ PATH="${TOOLCHAIN}/bin:${PATH}" ./Configure android-arm64 \
   -D__ANDROID_API__="${ANDROID_API}" \
   no-shared no-tests \
   --prefix="${STAGE_DIR}" \
+  --libdir=lib \
   --openssldir="${STAGE_DIR}/ssl"
 PATH="${TOOLCHAIN}/bin:${PATH}" make -j"${NPROC}" build_libs
 PATH="${TOOLCHAIN}/bin:${PATH}" make install_dev
 popd >/dev/null
+
+echo "=== Staged Libraries ==="
+ls -la "${STAGE_DIR}/lib" || true
 
 echo "=== Preparing Nginx ${NGINX_VERSION} for Android NDK Cross-Compilation ==="
 rm -rf "${WORK_DIR}/nginx-${NGINX_VERSION}"
@@ -112,7 +116,6 @@ from pathlib import Path
 
 # 1. Patch auto/types/sizeof for LP64 aarch64
 sizeof_path = Path("auto/types/sizeof")
-sizeof_src = sizeof_path.read_text()
 sizeof_patched = """
 echo $ngx_n "checking for $ngx_type size ...$ngx_c"
 echo >> $NGX_AUTOCONF_ERR
@@ -177,8 +180,8 @@ unix_path.write_text(unix_src)
 PYEOF
 
 # Provide PCRE2, OpenSSL & zlib via staged include/lib flags directly
-CC_OPT="-fPIC -fPIE -O2 -D__ANDROID_API__=${ANDROID_API} -DNGX_SYS_NERR=135 -Wno-deprecated-declarations -Wno-unused-parameter -I${STAGE_DIR}/include"
-LD_OPT="-pie -L${STAGE_DIR}/lib"
+CC_OPT="-fPIC -fPIE -O2 -DNGX_SYS_NERR=135 -Wno-deprecated-declarations -Wno-unused-parameter -I${STAGE_DIR}/include"
+LD_OPT="-pie -L${STAGE_DIR}/lib -L${STAGE_DIR}/lib64"
 
 if ! ./configure \
   --prefix="runtime/nginx" \
@@ -200,8 +203,8 @@ if ! ./configure \
   --with-http_stub_status_module \
   --with-threads \
   --with-pcre; then
-  echo "=== objs/autoconf.err ===" >&2
-  cat objs/autoconf.err >&2 || true
+  echo "=== tail -n 100 objs/autoconf.err ===" >&2
+  tail -n 100 objs/autoconf.err >&2 || true
   exit 1
 fi
 
