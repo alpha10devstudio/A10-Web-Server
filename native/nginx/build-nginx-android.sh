@@ -216,9 +216,10 @@ if fh_src_new == fh_src:
 files_h.write_text(fh_src_new)
 
 # 4d. Replace glob()/globfree() in ngx_files.c with opendir/readdir/fnmatch (API 21+)
+# IMPORTANT: use raw string + lambda replacement so '\\0' is never unescaped into a null byte
 files_c = Path("src/os/unix/ngx_files.c")
 fc_src = files_c.read_text()
-glob_impl = """ngx_int_t
+glob_impl = r"""ngx_int_t
 ngx_open_glob(ngx_glob_t *gl)
 {
     const char *pat = (const char *) gl->pattern;
@@ -238,7 +239,7 @@ ngx_open_glob(ngx_glob_t *gl)
             dir_path = (char *) malloc(dir_len + 1);
             if (!dir_path) return NGX_ERROR;
             memcpy(dir_path, pat, dir_len);
-            dir_path[dir_len] = '\\0';
+            dir_path[dir_len] = '\0';
         }
         file_pat = slash + 1;
     } else {
@@ -324,13 +325,19 @@ ngx_close_glob(ngx_glob_t *gl)
 
 fc_src_new = re.sub(
     r"ngx_int_t\s+ngx_open_glob\(ngx_glob_t \*gl\).*?void\s+ngx_close_glob\(ngx_glob_t \*gl\)\s*\{[^}]*\}",
-    glob_impl,
+    lambda _: glob_impl,
     fc_src,
     flags=re.S
 )
 if fc_src_new == fc_src:
     raise RuntimeError("Failed to patch ngx_open_glob in ngx_files.c")
 files_c.write_text(fc_src_new)
+
+# 4e. Avoid upstream -Werror aborting on benign NDK Clang 17 warnings
+clang_auto = Path("auto/cc/clang")
+clang_src = clang_auto.read_text()
+clang_src = clang_src.replace('CFLAGS="$CFLAGS -Werror"', '# -Werror disabled for NDK cross-compile')
+clang_auto.write_text(clang_src)
 PYEOF
 
 # Disable features unavailable on Android Bionic API 26 (glob, crypt, crypt_r, sys_nerr)
