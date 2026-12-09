@@ -1,0 +1,26 @@
+Mandatory Requirement: Offline-First Architecture
+
+A10 Web Server MUST operate as a fully functional offline-first Android Web Server.
+
+After completing Runtime Installation, the application MUST NOT require an active Internet connection to operate its core features.
+
+Mandatory Offline Capabilities:
+
+1. Nginx and Apache must execute locally.
+2. PHP CLI and PHP-FPM must execute locally.
+3. MariaDB and MySQL must operate using local database storage.
+4. phpMyAdmin must be available from bundled local files.
+5. Localhost website hosting must work without Internet.
+6. PHP and Database integration must work without Internet.
+7. File Manager and Configuration Editor must work offline.
+8. Server Logs and Diagnostics must work offline.
+9. Backup and Restore must work offline.
+10. All essential application UI assets must be bundled locally.
+11. Offline Runtime Package Import and Installation must be supported.
+12. No mandatory cloud authentication, remote API, or online license verification may block core server functionality.
+
+Internet connectivity may be required for downloading new Runtime Packages, checking updates, GitHub synchronization, and other explicitly online services.
+
+Mandatory Acceptance Test: After Runtime Installation, enable Airplane Mode and verify that the application can start its server engines, host a PHP website, execute database queries, access phpMyAdmin, and perform backup and restore operations.
+
+Offline functionality is a core product requirement, not an optional feature.

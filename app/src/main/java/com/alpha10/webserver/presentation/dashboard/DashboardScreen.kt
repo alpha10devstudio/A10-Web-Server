@@ -1,8 +1,10 @@
 package com.alpha10.webserver.presentation.dashboard
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,13 +15,28 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -27,8 +44,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,23 +88,31 @@ fun DashboardScreen(
     onValidateNginx: () -> Unit,
     onVerifyNginx: () -> Unit,
     onImportOfflinePackage: () -> Unit,
+    onOpenSites: () -> Unit,
+    onOpenActiveSiteFiles: () -> Unit,
+    onOpenActiveSiteConfig: () -> Unit,
+    onOpenDatabase: () -> Unit,
+    onOpenConsole: () -> Unit,
+    onNotify: (String, Boolean) -> Unit,
     onDismissBanner: () -> Unit
 ) {
     val uriHandler = LocalUriHandler.current
+    val clipboard = LocalClipboardManager.current
+
     val nginxStatus = statuses[EngineType.NGINX] ?: EngineStatus(
         type = EngineType.NGINX,
         state = EngineState.NOT_INSTALLED
     )
     val isRunning = nginxStatus.state == EngineState.RUNNING
-    val localEndpoint = "127.0.0.1:$nginxPort"
-    val localUrl = "http://$localEndpoint"
-    val lanText = if (allowLan && lanAddresses.isNotEmpty()) {
-        "LAN \u00b7 ${lanAddresses.first()}:$nginxPort"
-    } else if (allowLan) {
-        "LAN \u00b7 0.0.0.0:$nginxPort"
-    } else {
-        "LAN disabled \u00b7 Localhost only ($activeWebsiteFolder)"
-    }
+    val localIpDisplay = "127.0.0.1:$nginxPort"
+    val localIpUrl = "http://127.0.0.1:$nginxPort"
+    val localhostUrl = "http://localhost:$nginxPort"
+    val lanUrl = if (allowLan && lanAddresses.isNotEmpty()) {
+        "http://${lanAddresses.first()}:$nginxPort"
+    } else null
+
+    val runningWebsites = if (isRunning && websiteCount > 0) 1 else 0
+    val stoppedWebsites = (websiteCount - runningWebsites).coerceAtLeast(0)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -124,6 +154,7 @@ fun DashboardScreen(
             }
         }
 
+        // 1.2 + 1.3 + 1.4 Server Overview & Controls Card
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
@@ -144,7 +175,7 @@ fun DashboardScreen(
                                 color = A10TextPrimary
                             )
                             Text(
-                                text = nginxStatus.version?.let { "Nginx $it" }
+                                text = nginxStatus.version?.let { "Nginx $it (${deviceMetrics.abiText})" }
                                     ?: "Nginx (${deviceMetrics.abiText})",
                                 fontSize = 12.sp,
                                 color = A10TextSecondary
@@ -153,37 +184,91 @@ fun DashboardScreen(
                         EngineStatusPill(state = nginxStatus.state)
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
-                    Text(
-                        text = localEndpoint,
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = A10TextPrimary,
-                        modifier = if (isRunning) {
-                            Modifier.clickable {
-                                runCatching { uriHandler.openUri(localUrl) }
-                            }
-                        } else {
-                            Modifier
+                    // Clickable 127.0.0.1:port address
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = isRunning) {
+                                runCatching { uriHandler.openUri(localIpUrl) }
+                            },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = localIpDisplay,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = A10TextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (isRunning) {
+                                    "Tap address to open in browser"
+                                } else {
+                                    "Start server to launch browser links"
+                                },
+                                fontSize = 12.sp,
+                                color = if (isRunning) Color(0xFF93C5FD) else A10TextSecondary
+                            )
                         }
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (isRunning) {
-                            "Tap address to open browser"
+                        if (isRunning) {
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(localIpUrl))
+                                    onNotify("Copied $localIpUrl", false)
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ContentCopy,
+                                    contentDescription = "Copy address",
+                                    tint = A10TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Clickable localhost:<port> & LAN IP:<port> chips/rows
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ClickableEndpointChipRow(
+                            prefix = "localhost",
+                            url = localhostUrl,
+                            enabled = isRunning,
+                            onOpen = { runCatching { uriHandler.openUri(localhostUrl) } },
+                            onCopy = {
+                                clipboard.setText(AnnotatedString(localhostUrl))
+                                onNotify("Copied $localhostUrl", false)
+                            }
+                        )
+                        if (lanUrl != null) {
+                            ClickableEndpointChipRow(
+                                prefix = "LAN",
+                                url = lanUrl,
+                                enabled = isRunning,
+                                onOpen = { runCatching { uriHandler.openUri(lanUrl) } },
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(lanUrl))
+                                    onNotify("Copied $lanUrl", false)
+                                }
+                            )
                         } else {
-                            "Start server to serve local files"
-                        },
-                        fontSize = 13.sp,
-                        color = if (isRunning) Color(0xFF93C5FD) else A10TextSecondary
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = lanText,
-                        fontSize = 13.sp,
-                        color = A10TextSecondary
-                    )
+                            Text(
+                                text = if (allowLan) {
+                                    "LAN \u00b7 No active Wi-Fi/LAN IP detected"
+                                } else {
+                                    "LAN \u00b7 Disabled (Localhost only)"
+                                },
+                                fontSize = 12.sp,
+                                color = A10TextSecondary
+                            )
+                        }
+                    }
 
                     nginxStatus.errorMessage?.let { err ->
                         Spacer(modifier = Modifier.height(8.dp))
@@ -206,13 +291,19 @@ fun DashboardScreen(
                             enabled = if (isRunning) !uiState.isBusy else canStart,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isRunning) A10PrimaryBlue else A10PrimaryBlue,
+                                containerColor = A10PrimaryBlue,
                                 contentColor = Color.White
                             ),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(46.dp)
                         ) {
+                            Icon(
+                                imageVector = if (isRunning) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (isRunning) "STOP SERVER" else "START SERVER",
                                 fontWeight = FontWeight.Bold,
@@ -233,6 +324,8 @@ fun DashboardScreen(
                                 .weight(1f)
                                 .height(46.dp)
                         ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "RESTART",
                                 fontWeight = FontWeight.SemiBold,
@@ -248,12 +341,21 @@ fun DashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
+                            onClick = onOpenActiveSiteConfig,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, A10SurfaceBorder)
+                        ) {
+                            Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Open Config", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
                             onClick = onValidateNginx,
                             enabled = nginxStatus.isSupportedInCurrentBuild && !uiState.isBusy,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, A10SurfaceBorder)
                         ) {
-                            Text("Test Config", fontSize = 12.sp)
+                            Text("Test (nginx -t)", fontSize = 12.sp)
                         }
                         OutlinedButton(
                             onClick = onVerifyNginx,
@@ -263,16 +365,33 @@ fun DashboardScreen(
                         ) {
                             Text("Verify Runtime", fontSize = 12.sp)
                         }
-                        OutlinedButton(
-                            onClick = onImportOfflinePackage,
-                            enabled = !uiState.isBusy,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, A10SurfaceBorder)
-                        ) {
-                            Text("Import ZIP", fontSize = 12.sp)
-                        }
                     }
                 }
+            }
+        }
+
+        // 1.5 + 1.6 + 1.8 Summary Grid (Websites, PHP Status, Database Status, Resource Monitor)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                DashboardStatCard(
+                    title = "WEBSITES",
+                    value = String.format(Locale.US, "%02d", websiteCount),
+                    subtitle = "$runningWebsites running \u2022 $stoppedWebsites stopped ($activeWebsiteFolder)",
+                    valueColor = A10TextPrimary,
+                    onClick = onOpenSites,
+                    modifier = Modifier.weight(1f)
+                )
+                DashboardStatCard(
+                    title = "PHP STATUS",
+                    value = "Not Installed",
+                    subtitle = "CLI & FPM \u2022 Phase 02",
+                    valueColor = A10WarningAmber,
+                    onClick = null,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
@@ -282,17 +401,19 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 DashboardStatCard(
-                    title = "WEBSITES",
-                    value = String.format(Locale.US, "%02d", websiteCount),
-                    subtitle = "Root: $activeWebsiteFolder",
-                    valueColor = A10TextPrimary,
+                    title = "DATABASE",
+                    value = "00 Running",
+                    subtitle = "MariaDB / MySQL \u2022 Phase 04",
+                    valueColor = A10TextSecondary,
+                    onClick = onOpenDatabase,
                     modifier = Modifier.weight(1f)
                 )
                 DashboardStatCard(
-                    title = "PHP STATUS",
-                    value = "Not Installed",
-                    subtitle = "Phase 02 (v0.2.0)",
-                    valueColor = A10WarningAmber,
+                    title = "CPU / RAM",
+                    value = "${deviceMetrics.cpuCores} Cores",
+                    subtitle = "${deviceMetrics.availableRamText} / ${deviceMetrics.totalRamText} free",
+                    valueColor = Color(0xFF93C5FD),
+                    onClick = null,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -306,20 +427,47 @@ fun DashboardScreen(
                 DashboardStatCard(
                     title = "STORAGE FREE",
                     value = deviceMetrics.availableStorageText,
-                    subtitle = "App sandbox (${deviceMetrics.abiText})",
+                    subtitle = "of ${deviceMetrics.totalStorageText} device",
                     valueColor = A10SuccessGreen,
+                    onClick = null,
                     modifier = Modifier.weight(1f)
                 )
                 DashboardStatCard(
-                    title = "MEMORY FREE",
-                    value = deviceMetrics.availableRamText,
-                    subtitle = "of ${deviceMetrics.totalRamText} RAM",
-                    valueColor = Color(0xFF93C5FD),
+                    title = "RUNTIME DATA",
+                    value = deviceMetrics.runtimeStorageText,
+                    subtitle = "App sandbox (files/a10)",
+                    valueColor = A10TextPrimary,
+                    onClick = null,
                     modifier = Modifier.weight(1f)
                 )
             }
         }
 
+        // 1.9 Quick Actions
+        item {
+            Text(
+                text = "QUICK ACTIONS",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = A10TextSecondary
+            )
+        }
+
+        item {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                QuickActionPill(Icons.Outlined.Add, "Add Website", onOpenSites)
+                QuickActionPill(Icons.Outlined.Folder, "File Manager", onOpenActiveSiteFiles)
+                QuickActionPill(Icons.Outlined.Storage, "Databases", onOpenDatabase)
+                QuickActionPill(Icons.Outlined.Terminal, "Console", onOpenConsole)
+                QuickActionPill(Icons.Outlined.Language, "Import ZIP", onImportOfflinePackage)
+            }
+        }
+
+        // 1.10 Active Services
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
@@ -327,18 +475,17 @@ fun DashboardScreen(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Module Roadmap",
+                        text = "Active & Planned Services",
                         style = MaterialTheme.typography.titleMedium,
                         color = A10TextPrimary
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    RoadmapRow("Phase 01 \u2022 Nginx HTTP Server", if (nginxStatus.isSupportedInCurrentBuild) "Installed" else "Checking", if (nginxStatus.isSupportedInCurrentBuild) A10SuccessGreen else A10WarningAmber)
-                    RoadmapRow("Phase 02 \u2022 PHP CLI & PHP-FPM", "Scheduled", A10TextSecondary)
-                    RoadmapRow("Phase 03 \u2022 Apache HTTP Server", "Scheduled", A10TextSecondary)
-                    RoadmapRow("Phase 04 \u2022 MariaDB & phpMyAdmin", "Scheduled", A10TextSecondary)
-                    RoadmapRow("Phase 05 \u2022 MySQL (Experimental)", "Scheduled", A10TextSecondary)
+                    ServiceRow("Nginx HTTP Server", "Port $nginxPort", nginxStatus.state)
+                    ServiceRow("Apache HTTP Server", "Phase 03", EngineState.NOT_INSTALLED)
+                    ServiceRow("PHP CLI / PHP-FPM", "Phase 02", EngineState.NOT_INSTALLED)
+                    ServiceRow("MariaDB Server", "Port 3306 (Phase 04)", EngineState.NOT_INSTALLED)
+                    ServiceRow("MySQL (Experimental)", "Port 3307 (Phase 05)", EngineState.NOT_INSTALLED)
                 }
             }
         }
@@ -348,37 +495,90 @@ fun DashboardScreen(
 }
 
 @Composable
+private fun ClickableEndpointChipRow(
+    prefix: String,
+    url: String,
+    enabled: Boolean,
+    onOpen: () -> Unit,
+    onCopy: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(A10SurfaceElevated)
+            .clickable(enabled = enabled) { onOpen() }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Text(
+                text = "$prefix \u00b7 ",
+                fontSize = 12.sp,
+                color = A10TextSecondary
+            )
+            Text(
+                text = url,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = if (enabled) Color(0xFF93C5FD) else A10TextSecondary
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = "Copy $url",
+                tint = A10TextSecondary,
+                modifier = Modifier
+                    .size(16.dp)
+                    .clickable { onCopy() }
+            )
+            if (enabled) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                    contentDescription = "Open $url",
+                    tint = Color(0xFF93C5FD),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DashboardStatCard(
     title: String,
     value: String,
     subtitle: String,
     valueColor: Color,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = modifier,
+        modifier = if (onClick != null) modifier.clickable { onClick() } else modifier,
         colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
         border = BorderStroke(1.dp, A10SurfaceBorder),
         shape = RoundedCornerShape(16.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 text = title,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = A10TextSecondary
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = value,
-                fontSize = 20.sp,
+                fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 color = valueColor
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = subtitle,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 color = A10TextSecondary
             )
         }
@@ -386,21 +586,36 @@ private fun DashboardStatCard(
 }
 
 @Composable
-private fun RoadmapRow(label: String, status: String, statusColor: Color) {
+private fun QuickActionPill(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, A10SurfaceBorder),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = Color(0xFF93C5FD), modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(label, fontSize = 12.sp, color = A10TextPrimary)
+    }
+}
+
+@Composable
+private fun ServiceRow(name: String, meta: String, state: EngineState) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = label, fontSize = 13.sp, color = A10TextPrimary)
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = status,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = statusColor
-        )
+        Column {
+            Text(name, fontSize = 13.sp, color = A10TextPrimary, fontWeight = FontWeight.Medium)
+            Text(meta, fontSize = 11.sp, color = A10TextSecondary)
+        }
+        EngineStatusPill(state = state)
     }
 }

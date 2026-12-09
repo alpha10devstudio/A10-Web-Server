@@ -2,6 +2,7 @@ package com.alpha10.webserver.presentation
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -22,21 +23,28 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,10 +59,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.alpha10.webserver.A10Application
 import com.alpha10.webserver.domain.model.EngineState
 import com.alpha10.webserver.domain.model.EngineType
@@ -63,15 +73,20 @@ import com.alpha10.webserver.presentation.dashboard.DashboardScreen
 import com.alpha10.webserver.presentation.dashboard.DashboardViewModel
 import com.alpha10.webserver.presentation.database.DatabaseScreen
 import com.alpha10.webserver.presentation.settings.SettingsScreen
+import com.alpha10.webserver.presentation.sites.FileEditorScreen
 import com.alpha10.webserver.presentation.sites.SitesScreen
+import com.alpha10.webserver.presentation.sites.WebsiteDetailTab
+import com.alpha10.webserver.presentation.sites.WebsiteDetailsScreen
 import com.alpha10.webserver.presentation.theme.A10AccentBlue
 import com.alpha10.webserver.presentation.theme.A10BgDeep
 import com.alpha10.webserver.presentation.theme.A10NavActivePill
 import com.alpha10.webserver.presentation.theme.A10NavContainer
 import com.alpha10.webserver.presentation.theme.A10SurfaceBorder
+import com.alpha10.webserver.presentation.theme.A10SurfaceSlate
 import com.alpha10.webserver.presentation.theme.A10TextPrimary
 import com.alpha10.webserver.presentation.theme.A10TextSecondary
 import com.alpha10.webserver.presentation.theme.A10WebServerTheme
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
@@ -85,10 +100,11 @@ class MainActivity : ComponentActivity() {
         val coreManager = (application as A10Application).appContainer.serverCoreManager
 
         setContent {
-            A10WebServerTheme {
-                val viewModel: DashboardViewModel = viewModel(
-                    factory = DashboardViewModel.Factory(coreManager)
-                )
+            val viewModel: DashboardViewModel = viewModel(
+                factory = DashboardViewModel.Factory(coreManager)
+            )
+            val settings by viewModel.userSettings.collectAsStateWithLifecycle()
+            A10WebServerTheme(themeMode = settings.themeMode) {
                 A10MainScaffold(viewModel = viewModel)
             }
         }
@@ -112,11 +128,11 @@ private enum class A10Tab(
     val label: String,
     val icon: ImageVector
 ) {
-    HOME("home", "Home", Icons.Filled.GridView),
-    SITES("sites", "Sites", Icons.Filled.Language),
-    DATABASE("database", "Database", Icons.Filled.Storage),
-    CONSOLE("console", "Console", Icons.Filled.Terminal),
-    SETTINGS("settings", "Settings", Icons.Filled.Settings)
+    HOME("home", "Home", Icons.Outlined.GridView),
+    SITES("sites", "Sites", Icons.Outlined.Language),
+    DATABASE("database", "Database", Icons.Outlined.Storage),
+    CONSOLE("console", "Console", Icons.Outlined.Terminal),
+    SETTINGS("settings", "Settings", Icons.Outlined.Settings)
 }
 
 @Composable
@@ -126,6 +142,7 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
     val currentRoute = backStackEntry?.destination?.route ?: A10Tab.HOME.route
 
     val statuses by viewModel.engineStatuses.collectAsStateWithLifecycle()
+    val userSettings by viewModel.userSettings.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val nginxPort by viewModel.nginxPort.collectAsStateWithLifecycle()
     val allowLan by viewModel.allowLanAccess.collectAsStateWithLifecycle()
@@ -134,8 +151,15 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
     val websites by viewModel.websites.collectAsStateWithLifecycle()
     val activeWebsiteFolder by viewModel.activeWebsiteFolder.collectAsStateWithLifecycle()
     val deviceMetrics by viewModel.deviceMetrics.collectAsStateWithLifecycle()
+    val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
+
+    var pendingSafUriForNewSite by remember { mutableStateOf<Uri?>(null) }
+    var pendingRelinkSiteId by remember { mutableStateOf<String?>(null) }
+    var editingFilePath by remember { mutableStateOf<String?>(null) }
+    var showNotificationsDialog by remember { mutableStateOf(false) }
 
     val context = androidx.compose.ui.platform.LocalContext.current
+
     val zipPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -147,97 +171,164 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
         }
     }
 
+    val backupCreateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupZip(
+                streamOpener = { dest -> context.contentResolver.openOutputStream(dest) },
+                uri = uri
+            )
+        }
+    }
+
+    val newSiteSafPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            pendingSafUriForNewSite = uri
+        }
+    }
+
+    val relinkSiteSafPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        val siteId = pendingRelinkSiteId
+        if (uri != null && siteId != null) {
+            viewModel.relinkWebsiteSafFolder(siteId, uri)
+        }
+        pendingRelinkSiteId = null
+    }
+
     val openZipPicker = {
         zipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
     }
 
+    val navigateTab: (A10Tab) -> Unit = { tab ->
+        navController.navigate(tab.route) {
+            popUpTo(A10Tab.HOME.route) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    val isNestedRoute = currentRoute.startsWith("site_details") || currentRoute == "file_editor"
+
     Scaffold(
         containerColor = A10BgDeep,
         topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(A10BgDeep)
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = A10TextPrimary, fontWeight = FontWeight.Bold)) {
-                            append("A10 ")
-                        }
-                        withStyle(SpanStyle(color = A10AccentBlue, fontWeight = FontWeight.Bold)) {
-                            append("Web Server")
-                        }
-                    },
-                    fontSize = 20.sp
-                )
-                IconButton(
-                    onClick = viewModel::refresh,
-                    enabled = !uiState.isBusy
+            if (!isNestedRoute) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(A10BgDeep)
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = "Refresh status",
-                        tint = A10TextSecondary
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(A10NavContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "A10",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = A10AccentBlue
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = A10TextPrimary, fontWeight = FontWeight.Bold)) {
+                                    append("A10 ")
+                                }
+                                withStyle(SpanStyle(color = A10AccentBlue, fontWeight = FontWeight.Bold)) {
+                                    append("Web Server")
+                                }
+                            },
+                            fontSize = 19.sp
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { showNotificationsDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Notifications,
+                                contentDescription = "Recent Events",
+                                tint = A10TextSecondary
+                            )
+                        }
+                        IconButton(onClick = viewModel::refresh, enabled = !uiState.isBusy) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Refresh status",
+                                tint = A10TextSecondary
+                            )
+                        }
+                        IconButton(onClick = { navigateTab(A10Tab.SETTINGS) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = "Settings",
+                                tint = A10TextSecondary
+                            )
+                        }
+                    }
                 }
             }
         },
         bottomBar = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                Surface(
-                    color = A10NavContainer,
-                    border = BorderStroke(1.dp, A10SurfaceBorder),
-                    shape = RoundedCornerShape(26.dp),
-                    modifier = Modifier.fillMaxWidth()
+            if (!isNestedRoute) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        color = A10NavContainer,
+                        border = BorderStroke(1.dp, A10SurfaceBorder),
+                        shape = RoundedCornerShape(26.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        A10Tab.entries.forEach { tab ->
-                            val selected = currentRoute == tab.route
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(if (selected) A10NavActivePill else Color.Transparent)
-                                    .clickable {
-                                        navController.navigate(tab.route) {
-                                            popUpTo(A10Tab.HOME.route) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            A10Tab.entries.forEach { tab ->
+                                val selected = currentRoute == tab.route
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(if (selected) A10NavActivePill else Color.Transparent)
+                                        .clickable { navigateTab(tab) }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = tab.label,
+                                            tint = if (selected) Color(0xFF0F172A) else A10TextSecondary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = tab.label,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) Color(0xFF0F172A) else A10TextSecondary,
+                                            maxLines = 1
+                                        )
                                     }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(
-                                        imageVector = tab.icon,
-                                        contentDescription = tab.label,
-                                        tint = if (selected) Color(0xFF0F172A) else A10TextSecondary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = tab.label,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) Color(0xFF0F172A) else A10TextSecondary,
-                                        maxLines = 1
-                                    )
                                 }
                             }
                         }
@@ -252,6 +343,7 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
             modifier = Modifier.padding(innerPadding)
         ) {
             composable(A10Tab.HOME.route) {
+                val activeSiteId = websites.firstOrNull { it.isActiveRoot }?.id ?: "default"
                 DashboardScreen(
                     statuses = statuses,
                     uiState = uiState,
@@ -267,30 +359,116 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     onValidateNginx = viewModel::validateNginx,
                     onVerifyNginx = viewModel::installOrVerifyNginx,
                     onImportOfflinePackage = openZipPicker,
+                    onOpenSites = { navigateTab(A10Tab.SITES) },
+                    onOpenActiveSiteFiles = {
+                        navController.navigate("site_details/$activeSiteId/${WebsiteDetailTab.FILES.name}")
+                    },
+                    onOpenActiveSiteConfig = {
+                        navController.navigate("site_details/$activeSiteId/${WebsiteDetailTab.CONFIG.name}")
+                    },
+                    onOpenDatabase = { navigateTab(A10Tab.DATABASE) },
+                    onOpenConsole = { navigateTab(A10Tab.CONSOLE) },
+                    onNotify = viewModel::notifyBanner,
                     onDismissBanner = viewModel::dismissBanner
                 )
             }
+
             composable(A10Tab.SITES.route) {
                 SitesScreen(
                     websites = websites,
                     nginxState = statuses[EngineType.NGINX]?.state ?: EngineState.NOT_INSTALLED,
                     nginxPort = nginxPort,
+                    pendingSafUriForNewSite = pendingSafUriForNewSite,
                     uiState = uiState,
+                    onPickSafFolderForNewSite = { newSiteSafPicker.launch(null) },
+                    onClearPendingSafUri = { pendingSafUriForNewSite = null },
                     onCreateSite = viewModel::createWebsite,
                     onActivateSite = viewModel::activateWebsite,
+                    onSyncSafSite = viewModel::syncWebsiteFromSaf,
+                    onOpenWebsiteDetails = { siteId, tab ->
+                        navController.navigate("site_details/$siteId/${tab.name}")
+                    },
                     onValidateNginx = viewModel::validateNginx,
                     onImportOfflinePackage = openZipPicker,
                     onDismissBanner = viewModel::dismissBanner
                 )
             }
+
+            composable(
+                route = "site_details/{siteId}/{tabName}",
+                arguments = listOf(
+                    navArgument("siteId") { type = NavType.StringType },
+                    navArgument("tabName") { type = NavType.StringType }
+                )
+            ) { entry ->
+                val siteId = entry.arguments?.getString("siteId") ?: "default"
+                val tabName = entry.arguments?.getString("tabName") ?: WebsiteDetailTab.OVERVIEW.name
+                val initialTab = WebsiteDetailTab.entries.firstOrNull { it.name == tabName }
+                    ?: WebsiteDetailTab.OVERVIEW
+                val site = websites.firstOrNull { it.id == siteId } ?: websites.firstOrNull()
+
+                if (site != null) {
+                    WebsiteDetailsScreen(
+                        website = site,
+                        initialTab = initialTab,
+                        nginxState = statuses[EngineType.NGINX]?.state ?: EngineState.NOT_INSTALLED,
+                        nginxPort = nginxPort,
+                        allowLan = allowLan,
+                        lanAddresses = lanAddresses,
+                        nginxConfFile = viewModel.nginxConfFile,
+                        uiState = uiState,
+                        onBack = { navController.popBackStack() },
+                        onStartNginx = viewModel::startNginx,
+                        onStopNginx = viewModel::stopNginx,
+                        onRestartNginx = viewModel::restartNginx,
+                        onActivateSite = viewModel::activateWebsite,
+                        onValidateNginx = viewModel::validateNginx,
+                        onSyncFromSaf = viewModel::syncWebsiteFromSaf,
+                        onPickSafRootForSite = { targetId ->
+                            pendingRelinkSiteId = targetId
+                            relinkSiteSafPicker.launch(null)
+                        },
+                        onRenameWebsite = viewModel::renameWebsite,
+                        onRemoveWebsiteFromApp = viewModel::removeWebsiteFromApp,
+                        onDeleteWebsiteAndFiles = viewModel::deleteWebsiteAndFiles,
+                        onListDirectory = viewModel::listDirectory,
+                        onCreateFile = viewModel::createFile,
+                        onCreateFolder = viewModel::createFolder,
+                        onRenameFile = viewModel::renameFileEntry,
+                        onDeleteFile = viewModel::deleteFileEntry,
+                        onReadNginxLog = viewModel::readNginxLogFile,
+                        onOpenFileEditor = { targetFile ->
+                            editingFilePath = targetFile.absolutePath
+                            navController.navigate("file_editor")
+                        },
+                        onNotify = viewModel::notifyBanner,
+                        onDismissBanner = viewModel::dismissBanner
+                    )
+                }
+            }
+
+            composable("file_editor") {
+                val path = editingFilePath
+                if (path != null) {
+                    FileEditorScreen(
+                        file = File(path),
+                        onReadFile = viewModel::readEditableTextFile,
+                        onSaveFile = viewModel::saveEditableTextFile,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+            }
+
             composable(A10Tab.DATABASE.route) {
                 DatabaseScreen(statuses = statuses)
             }
+
             composable(A10Tab.CONSOLE.route) {
                 ConsoleScreen(
                     statuses = statuses,
                     logs = logs,
                     websites = websites,
+                    diagnostics = diagnostics,
                     nginxPort = nginxPort,
                     allowLan = allowLan,
                     isNativeCoreLoaded = viewModel.isNativeBridgeLoaded,
@@ -298,23 +476,64 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     appDataDir = viewModel.appDataRootPath,
                     onValidateNginx = viewModel::validateNginx,
                     onVerifyNginx = viewModel::installOrVerifyNginx,
+                    onRunDiagnostics = viewModel::runDiagnostics,
+                    onRefreshStatuses = viewModel::refresh,
+                    onNotify = viewModel::notifyBanner,
                     onClearLogs = viewModel::clearLogs
                 )
             }
+
             composable(A10Tab.SETTINGS.route) {
                 SettingsScreen(
-                    currentPort = nginxPort,
-                    allowLan = allowLan,
+                    userSettings = userSettings,
+                    lanAddresses = lanAddresses,
+                    deviceMetrics = deviceMetrics,
                     isNativeCoreLoaded = viewModel.isNativeBridgeLoaded,
                     nativeLibDir = viewModel.nativeLibraryDirPath,
                     appDataDir = viewModel.appDataRootPath,
                     uiState = uiState,
                     onApplyNetworkConfig = viewModel::updateNginxEndpoint,
+                    onUpdateAppearance = viewModel::updateAppearance,
+                    onUpdateSecurityAndLogging = viewModel::updateSecurityAndLogging,
                     onVerifyNginx = viewModel::installOrVerifyNginx,
                     onImportOfflinePackage = openZipPicker,
+                    onExportBackupZip = {
+                        backupCreateLauncher.launch("a10-webserver-backup.zip")
+                    },
+                    onClearTempCache = viewModel::clearTempCache,
+                    onResetAppSettings = viewModel::resetAppSettingsOnly,
                     onDismissBanner = viewModel::dismissBanner
                 )
             }
         }
+    }
+
+    if (showNotificationsDialog) {
+        val recent = logs.takeLast(6).asReversed()
+        AlertDialog(
+            onDismissRequest = { showNotificationsDialog = false },
+            containerColor = A10SurfaceSlate,
+            title = { Text("Recent Server Events", color = A10TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (recent.isEmpty()) {
+                        Text("No events recorded yet.", color = A10TextSecondary, fontSize = 13.sp)
+                    } else {
+                        recent.forEach { item ->
+                            Text(
+                                text = "[${item.source.uppercase()}] ${item.message}",
+                                color = A10TextPrimary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showNotificationsDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }

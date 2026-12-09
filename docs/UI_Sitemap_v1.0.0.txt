@@ -1,0 +1,22 @@
+A10 Web Server — Complete UI Sitemap & Nested Page Structure
+Version: 1.0.0
+Developer: Alpha 10 Dev Studio
+Tagline: Your Android. Your Server.
+
+Primary Bottom Navigation:
+1. Home (Server Overview, Localhost & LAN clickable URLs, Active Engine, PHP & DB Status, Resource Monitor, Websites Summary, Quick Actions, Active Services)
+2. Sites (Statistics, Search/Filter, Website List, Add Website with SAF Project Root Selection, Website Details -> Overview, Server Config, PHP Settings, File Manager, File Editor, Website Logs, Management)
+3. Database (MariaDB 3306 & MySQL 3307 isolated profiles, Databases, Details/SQL, User Management, phpMyAdmin localhost-only, Backup & Restore, Connection Details, Database Logs)
+4. Console (Terminal, Live Logs, Error Logs, Diagnostics, Quick Actions)
+5. Settings (Appearance, Server Defaults, Runtime Management, Storage & Files, Network & Access, Security, Backup & Restore, Advanced, About & Licenses)
+
+Mandatory Architecture Rules:
+- Removing a website from the app must NOT delete its actual project files unless explicitly requested via separate destructive confirmation.
+- MariaDB and MySQL must use separate runtime, config, and data directories.
+- Nginx and Apache must not run simultaneously on the same port.
+- PHP CLI and PHP-FPM must be managed separately.
+- Database ports remain localhost-only by default.
+- Core server features must work offline after required runtimes are installed.
+- Website folder selection uses Android Storage Access Framework (SAF) with persisted permissions.
+- Service status reflects real backend state (no hardcoded fake status).
+- Reset App Settings is separate from deleting website files or database data.

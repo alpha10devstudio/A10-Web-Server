@@ -7,18 +7,21 @@ import com.alpha10.webserver.application.manager.ServerCoreManager
 import com.alpha10.webserver.infrastructure.engine.NginxEngine
 import com.alpha10.webserver.infrastructure.logging.A10Logger
 import com.alpha10.webserver.infrastructure.storage.A10StorageManager
+import com.alpha10.webserver.infrastructure.storage.WebsiteRegistryRepository
 
 class A10AppContainer(context: Context) {
     val storageManager = A10StorageManager(context)
     val logger = A10Logger(storageManager)
     val nginxEngine = NginxEngine(storageManager, logger)
     val packageInstaller = RuntimePackageInstaller(storageManager, logger)
+    val websiteRegistry = WebsiteRegistryRepository(storageManager)
     val serverCoreManager = ServerCoreManager(
         context = context,
         storageManager = storageManager,
         logger = logger,
         nginxEngine = nginxEngine,
-        packageInstaller = packageInstaller
+        packageInstaller = packageInstaller,
+        websiteRegistry = websiteRegistry
     )
 }
 

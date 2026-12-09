@@ -18,13 +18,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Group
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,7 +64,7 @@ import java.util.Locale
 private data class DbQuickAction(
     val title: String,
     val subtitle: String,
-    val phaseNote: String,
+    val detail: String,
     val icon: ImageVector
 )
 
@@ -88,12 +88,42 @@ fun DatabaseScreen(
 
     val quickActions = remember {
         listOf(
-            DbQuickAction("Databases", "Create and manage local schemas", "Phase 04", Icons.Filled.Storage),
-            DbQuickAction("Database Users", "Users, passwords and permissions", "Phase 04", Icons.Filled.Group),
-            DbQuickAction("phpMyAdmin", "Visual database management", "Phase 04", Icons.AutoMirrored.Filled.OpenInNew),
-            DbQuickAction("Backup & Restore", "Export and restore SQL dumps offline", "Phase 04", Icons.Filled.Backup),
-            DbQuickAction("Connection Details", "Local socket, ports and host bindings", "Phase 04", Icons.Filled.Link),
-            DbQuickAction("Database Logs", "Errors and query engine logs", "Phase 04", Icons.AutoMirrored.Filled.ReceiptLong)
+            DbQuickAction(
+                "Databases & Tables",
+                "Create schemas, inspect tables, run SQL queries",
+                "Unlocks in Phase 04 (v0.4.0) with MariaDB local runtime.",
+                Icons.Outlined.Storage
+            ),
+            DbQuickAction(
+                "Database Users",
+                "Users, passwords and host permissions",
+                "Default binding stays localhost-only (127.0.0.1) per Architecture Rule 5.",
+                Icons.Outlined.Group
+            ),
+            DbQuickAction(
+                "phpMyAdmin",
+                "Visual database management (localhost-only)",
+                "Bundled offline in Phase 04–06 once PHP + MariaDB runtimes are verified.",
+                Icons.AutoMirrored.Outlined.OpenInNew
+            ),
+            DbQuickAction(
+                "Backup & Restore",
+                "Engine-safe SQL dump export and restore",
+                "Uses logical mysqldump/mariadb-dump exports instead of raw live-directory copies.",
+                Icons.Outlined.Backup
+            ),
+            DbQuickAction(
+                "Connection Details",
+                "Host 127.0.0.1 \u2022 MariaDB 3306 \u2022 MySQL 3307",
+                "MariaDB: 127.0.0.1:3306 (database/mariadb/)\nMySQL: 127.0.0.1:3307 (database/mysql/)",
+                Icons.Outlined.Link
+            ),
+            DbQuickAction(
+                "Database Logs",
+                "General, error and slow query logs",
+                "Stored under files/a10/database/<engine>/logs/ and logs/mariadb|mysql/.",
+                Icons.AutoMirrored.Outlined.ReceiptLong
+            )
         )
     }
 
@@ -156,13 +186,13 @@ fun DatabaseScreen(
             DatabaseEngineCard(
                 badgeLetter = "M",
                 title = "MariaDB",
-                subtitle = "Primary Database Engine \u2022 Phase 04 (v0.4.0)",
+                subtitle = "Primary Database Engine \u2022 Localhost-only default",
                 port = mariadbStatus.port ?: 3306,
-                storageNote = "files/a10/database/mariadb",
+                storageNote = "files/a10/database/mariadb/ (Isolated)",
                 status = mariadbStatus,
                 onInfoClick = {
                     infoDialogMessage = "MariaDB (Phase 04)" to
-                        "MariaDB native binary & initialization (mariadb-install-db / mariadbd) are scheduled for Phase 04 (v0.4.0) after Phase 02 (PHP) and Phase 03 (Apache)."
+                        "MariaDB native binary & initialization (port 3306, isolated data/config/logs under database/mariadb/) are scheduled for Phase 04 (v0.4.0)."
                 }
             )
         }
@@ -170,14 +200,14 @@ fun DatabaseScreen(
         item {
             DatabaseEngineCard(
                 badgeLetter = "My",
-                title = "MySQL",
-                subtitle = "Separate Experimental Engine \u2022 Phase 05 (v0.5.0)",
+                title = "MySQL (Experimental)",
+                subtitle = "Separate Database Engine \u2022 Isolated directory",
                 port = mysqlStatus.port ?: 3307,
-                storageNote = "files/a10/database/mysql",
+                storageNote = "files/a10/database/mysql/ (Isolated)",
                 status = mysqlStatus,
                 onInfoClick = {
                     infoDialogMessage = "MySQL Experimental (Phase 05)" to
-                        "MySQL runs isolated on port 3307 with separate data/config directories and is scheduled for Phase 05 (v0.5.0)."
+                        "MySQL runs on separate port 3307 with isolated data/config/logs under database/mysql/ and is scheduled for Phase 05 (v0.5.0)."
                 }
             )
         }
@@ -193,10 +223,7 @@ fun DatabaseScreen(
 
         items(quickActions) { action ->
             Card(
-                onClick = {
-                    infoDialogMessage = action.title to
-                        "${action.subtitle}. This feature becomes active in ${action.phaseNote} once MariaDB is installed."
-                },
+                onClick = { infoDialogMessage = action.title to action.detail },
                 colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
                 border = BorderStroke(1.dp, A10SurfaceBorder),
                 shape = RoundedCornerShape(14.dp),
@@ -223,7 +250,7 @@ fun DatabaseScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(action.title, style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
-                        Text("${action.subtitle} \u2022 ${action.phaseNote}", fontSize = 12.sp, color = A10TextSecondary)
+                        Text(action.subtitle, fontSize = 12.sp, color = A10TextSecondary)
                     }
                     Text("\u203a", fontSize = 20.sp, color = A10TextSecondary)
                 }
@@ -296,7 +323,7 @@ private fun DatabaseEngineCard(
 
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Port: $port   \u2022   Storage: $storageNote",
+                text = "Port: $port (127.0.0.1)  \u2022  $storageNote",
                 fontSize = 12.sp,
                 color = A10TextSecondary
             )
@@ -328,9 +355,9 @@ private fun DatabaseEngineCard(
                     border = BorderStroke(1.dp, A10SurfaceBorder),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Filled.Dns, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Outlined.Dns, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Roadmap", fontSize = 12.sp)
+                    Text("Configuration", fontSize = 12.sp)
                 }
             }
         }

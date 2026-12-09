@@ -1,0 +1,303 @@
+package com.alpha10.webserver.infrastructure.storage
+
+import com.alpha10.webserver.domain.model.AppLanguage
+import com.alpha10.webserver.domain.model.AppThemeMode
+import com.alpha10.webserver.domain.model.EngineType
+import com.alpha10.webserver.domain.model.LocalFileEntry
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+data class PersistedWebsiteRecord(
+    val id: String,
+    val name: String,
+    val folderName: String,
+    val safTreeUri: String? = null,
+    val safDisplayPath: String? = null,
+    val port: Int = 8080,
+    val engine: EngineType = EngineType.NGINX,
+    val lastSyncedAt: Long? = null
+)
+
+data class AppUserSettings(
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val language: AppLanguage = AppLanguage.ENGLISH,
+    val nginxPort: Int = 8080,
+    val allowLan: Boolean = false,
+    val activeSiteFolder: String = "default",
+    val confirmDestructiveActions: Boolean = true,
+    val debugLogging: Boolean = false
+)
+
+class WebsiteRegistryRepository(
+    private val storageManager: A10StorageManager
+) {
+    private val registryFile: File
+        get() = File(storageManager.metadataDir, "websites.json")
+
+    private val settingsFile: File
+        get() = File(storageManager.metadataDir, "app_settings.json")
+
+    fun loadWebsiteRecords(): List<PersistedWebsiteRecord> {
+        storageManager.ensureDirectoryLayout()
+        if (!registryFile.exists()) {
+            val defaults = scanExistingFoldersForInitialRecords()
+            saveWebsiteRecords(defaults)
+            return defaults
+        }
+        return runCatching {
+            val parsed = parseWebsiteRecordsJson(registryFile.readText())
+            if (parsed.none { it.folderName == "default" }) {
+                listOf(defaultRecord()) + parsed
+            } else {
+                parsed
+            }
+        }.getOrElse {
+            scanExistingFoldersForInitialRecords()
+        }
+    }
+
+    fun saveWebsiteRecords(records: List<PersistedWebsiteRecord>) {
+        storageManager.ensureDirectoryLayout()
+        registryFile.writeText(serializeWebsiteRecordsJson(records))
+    }
+
+    fun loadSettings(): AppUserSettings {
+        storageManager.ensureDirectoryLayout()
+        if (!settingsFile.exists()) return AppUserSettings()
+        return runCatching {
+            val obj = JSONObject(settingsFile.readText())
+            val themeName = obj.optString("themeMode", AppThemeMode.DARK.name)
+            val langName = obj.optString("language", AppLanguage.ENGLISH.name)
+            AppUserSettings(
+                themeMode = AppThemeMode.entries.firstOrNull { it.name == themeName } ?: AppThemeMode.DARK,
+                language = AppLanguage.entries.firstOrNull { it.name == langName } ?: AppLanguage.ENGLISH,
+                nginxPort = obj.optInt("nginxPort", 8080).coerceIn(1024, 65535),
+                allowLan = obj.optBoolean("allowLan", false),
+                activeSiteFolder = obj.optString("activeSiteFolder", "default").ifBlank { "default" },
+                confirmDestructiveActions = obj.optBoolean("confirmDestructiveActions", true),
+                debugLogging = obj.optBoolean("debugLogging", false)
+            )
+        }.getOrDefault(AppUserSettings())
+    }
+
+    fun saveSettings(settings: AppUserSettings) {
+        storageManager.ensureDirectoryLayout()
+        val obj = JSONObject().apply {
+            put("themeMode", settings.themeMode.name)
+            put("language", settings.language.name)
+            put("nginxPort", settings.nginxPort)
+            put("allowLan", settings.allowLan)
+            put("activeSiteFolder", settings.activeSiteFolder)
+            put("confirmDestructiveActions", settings.confirmDestructiveActions)
+            put("debugLogging", settings.debugLogging)
+        }
+        settingsFile.writeText(obj.toString(2))
+    }
+
+    fun resetAppSettingsOnly(): AppUserSettings {
+        val defaults = AppUserSettings()
+        saveSettings(defaults)
+        return defaults
+    }
+
+    fun listDirectory(dir: File): Result<List<LocalFileEntry>> = runCatching {
+        ensureInsideAllowedSandbox(dir)
+        require(dir.exists() && dir.isDirectory) { "Directory does not exist: ${dir.name}" }
+        dir.listFiles()
+            ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
+            ?.map { file ->
+                LocalFileEntry(
+                    name = file.name,
+                    absolutePath = file.absolutePath,
+                    isDirectory = file.isDirectory,
+                    sizeBytes = if (file.isFile) file.length() else 0L,
+                    lastModifiedMillis = file.lastModified()
+                )
+            }
+            .orEmpty()
+    }
+
+    fun createFile(parentDir: File, fileName: String, initialContent: String = ""): Result<File> = runCatching {
+        ensureInsideAllowedSandbox(parentDir)
+        val clean = sanitizeEntryName(fileName)
+        val target = File(parentDir, clean)
+        ensureInsideAllowedSandbox(target)
+        require(!target.exists()) { "'$clean' already exists" }
+        target.writeText(initialContent)
+        target
+    }
+
+    fun createFolder(parentDir: File, folderName: String): Result<File> = runCatching {
+        ensureInsideAllowedSandbox(parentDir)
+        val clean = sanitizeEntryName(folderName)
+        val target = File(parentDir, clean)
+        ensureInsideAllowedSandbox(target)
+        require(!target.exists()) { "'$clean' already exists" }
+        if (!target.mkdirs()) error("Failed to create folder '$clean'")
+        target
+    }
+
+    fun renameEntry(target: File, newName: String): Result<File> = runCatching {
+        ensureInsideAllowedSandbox(target)
+        val clean = sanitizeEntryName(newName)
+        val parent = target.parentFile ?: error("Missing parent directory")
+        val dest = File(parent, clean)
+        ensureInsideAllowedSandbox(dest)
+        require(!dest.exists()) { "'$clean' already exists" }
+        if (!target.renameTo(dest)) error("Failed to rename '${target.name}'")
+        dest
+    }
+
+    fun deleteEntry(target: File): Result<Unit> = runCatching {
+        ensureInsideAllowedSandbox(target)
+        require(target.canonicalPath != storageManager.websitesDir.canonicalPath) {
+            "Cannot delete websites root directory"
+        }
+        require(target.canonicalPath != storageManager.defaultWebsiteDir.canonicalPath) {
+            "Cannot delete default website root directory"
+        }
+        if (!target.deleteRecursively()) {
+            error("Failed to delete '${target.name}'")
+        }
+    }
+
+    fun readTextFile(file: File): Result<String> = runCatching {
+        ensureInsideAllowedSandbox(file)
+        require(file.exists() && file.isFile) { "File not found: ${file.name}" }
+        require(file.length() <= 2 * 1024 * 1024) { "File exceeds 2 MB editor safety limit" }
+        file.readText()
+    }
+
+    fun writeTextFile(file: File, content: String): Result<Unit> = runCatching {
+        ensureInsideAllowedSandbox(file)
+        file.writeText(content)
+    }
+
+    fun exportBackupZip(outputStream: OutputStream): Result<Int> = runCatching {
+        var count = 0
+        ZipOutputStream(outputStream).use { zip ->
+            listOf(
+                "websites" to storageManager.websitesDir,
+                "config" to storageManager.configDir,
+                "metadata" to storageManager.metadataDir
+            ).forEach { (prefix, dir) ->
+                if (dir.exists()) {
+                    count += addDirectoryToZip(zip, dir, prefix)
+                }
+            }
+        }
+        count
+    }
+
+    fun computeDirectorySizeBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    private fun addDirectoryToZip(zip: ZipOutputStream, root: File, prefix: String): Int {
+        var count = 0
+        root.walkTopDown().filter { it.isFile }.forEach { file ->
+            val rel = file.relativeTo(root).path.replace(File.separatorChar, '/')
+            zip.putNextEntry(ZipEntry("$prefix/$rel"))
+            file.inputStream().use { it.copyTo(zip) }
+            zip.closeEntry()
+            count++
+        }
+        return count
+    }
+
+    private fun ensureInsideAllowedSandbox(target: File) {
+        val canonical = target.canonicalPath
+        val allowedRoots = listOf(
+            storageManager.websitesDir.canonicalPath,
+            storageManager.configDir.canonicalPath
+        )
+        require(allowedRoots.any { root -> canonical == root || canonical.startsWith("$root${File.separator}") }) {
+            "Access outside app websites/config sandbox is blocked"
+        }
+    }
+
+    private fun sanitizeEntryName(raw: String): String {
+        val trimmed = raw.trim()
+        require(trimmed.isNotEmpty()) { "Name cannot be empty" }
+        require(!trimmed.contains('/') && !trimmed.contains('\\') && !trimmed.contains("..")) {
+            "Invalid name characters"
+        }
+        return trimmed
+    }
+
+    private fun scanExistingFoldersForInitialRecords(): List<PersistedWebsiteRecord> {
+        val dirs = storageManager.websitesDir.listFiles()?.filter { it.isDirectory }.orEmpty()
+        val mapped = dirs.map { dir ->
+            if (dir.name == "default") {
+                defaultRecord()
+            } else {
+                PersistedWebsiteRecord(
+                    id = dir.name,
+                    name = dir.name.split('-').joinToString(" ") { part ->
+                        part.replaceFirstChar { it.uppercase() }
+                    },
+                    folderName = dir.name
+                )
+            }
+        }
+        return if (mapped.any { it.folderName == "default" }) mapped else listOf(defaultRecord()) + mapped
+    }
+
+    private fun defaultRecord(): PersistedWebsiteRecord = PersistedWebsiteRecord(
+        id = "default",
+        name = "Default Site",
+        folderName = "default",
+        port = 8080,
+        engine = EngineType.NGINX
+    )
+
+    companion object {
+        fun parseWebsiteRecordsJson(raw: String): List<PersistedWebsiteRecord> {
+            val array = JSONArray(raw)
+            val result = mutableListOf<PersistedWebsiteRecord>()
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                val engineName = item.optString("engine", EngineType.NGINX.name)
+                result.add(
+                    PersistedWebsiteRecord(
+                        id = item.getString("id"),
+                        name = item.getString("name"),
+                        folderName = item.getString("folderName"),
+                        safTreeUri = item.optString("safTreeUri", "").ifBlank { null },
+                        safDisplayPath = item.optString("safDisplayPath", "").ifBlank { null },
+                        port = item.optInt("port", 8080),
+                        engine = EngineType.entries.firstOrNull { it.name == engineName } ?: EngineType.NGINX,
+                        lastSyncedAt = if (item.has("lastSyncedAt") && !item.isNull("lastSyncedAt")) {
+                            item.getLong("lastSyncedAt")
+                        } else null
+                    )
+                )
+            }
+            return result
+        }
+
+        fun serializeWebsiteRecordsJson(records: List<PersistedWebsiteRecord>): String {
+            val array = JSONArray()
+            records.forEach { rec ->
+                val obj = JSONObject().apply {
+                    put("id", rec.id)
+                    put("name", rec.name)
+                    put("folderName", rec.folderName)
+                    put("safTreeUri", rec.safTreeUri ?: JSONObject.NULL)
+                    put("safDisplayPath", rec.safDisplayPath ?: JSONObject.NULL)
+                    put("port", rec.port)
+                    put("engine", rec.engine.name)
+                    put("lastSyncedAt", rec.lastSyncedAt ?: JSONObject.NULL)
+                }
+                array.put(obj)
+            }
+            return array.toString(2)
+        }
+    }
+}

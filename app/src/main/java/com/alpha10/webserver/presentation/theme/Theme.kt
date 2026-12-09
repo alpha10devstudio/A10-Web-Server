@@ -1,14 +1,17 @@
 package com.alpha10.webserver.presentation.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.alpha10.webserver.domain.model.AppThemeMode
 
 val A10BgDeep = Color(0xFF090E1A)
 val A10NavContainer = Color(0xFF121A2C)
@@ -37,6 +40,22 @@ private val A10DarkColorScheme = darkColorScheme(
     surfaceVariant = A10SurfaceElevated,
     onSurfaceVariant = A10TextSecondary,
     outline = A10SurfaceBorder,
+    error = A10ErrorRed,
+    onError = Color.White
+)
+
+private val A10LightColorScheme = lightColorScheme(
+    primary = A10PrimaryBlue,
+    onPrimary = Color.White,
+    secondary = A10AccentBlue,
+    onSecondary = Color.White,
+    background = Color(0xFFF1F5F9),
+    onBackground = Color(0xFF0F172A),
+    surface = Color.White,
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFE2E8F0),
+    onSurfaceVariant = Color(0xFF475569),
+    outline = Color(0xFFCBD5E1),
     error = A10ErrorRed,
     onError = Color.White
 )
@@ -71,9 +90,17 @@ private val A10Typography = Typography(
 )
 
 @Composable
-fun A10WebServerTheme(content: @Composable () -> Unit) {
+fun A10WebServerTheme(
+    themeMode: AppThemeMode = AppThemeMode.DARK,
+    content: @Composable () -> Unit
+) {
+    val useDark = when (themeMode) {
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
     MaterialTheme(
-        colorScheme = A10DarkColorScheme,
+        colorScheme = if (useDark) A10DarkColorScheme else A10LightColorScheme,
         typography = A10Typography,
         content = content
     )

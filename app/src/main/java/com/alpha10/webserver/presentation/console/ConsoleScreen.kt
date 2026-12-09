@@ -3,6 +3,7 @@ package com.alpha10.webserver.presentation.console
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,16 +13,27 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -37,11 +49,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alpha10.webserver.BuildConfig
+import com.alpha10.webserver.domain.model.DiagnosticCheckResult
 import com.alpha10.webserver.domain.model.EngineState
 import com.alpha10.webserver.domain.model.EngineStatus
 import com.alpha10.webserver.domain.model.EngineType
@@ -62,7 +77,7 @@ import com.alpha10.webserver.presentation.theme.A10TextSecondary
 import com.alpha10.webserver.presentation.theme.A10WarningAmber
 import java.util.Locale
 
-private enum class ConsoleTab(val label: String) {
+enum class ConsoleTab(val label: String) {
     LIVE_LOGS("Live Logs"),
     ERROR_LOGS("Error Logs"),
     TERMINAL("Terminal"),
@@ -74,6 +89,7 @@ fun ConsoleScreen(
     statuses: Map<EngineType, EngineStatus>,
     logs: List<LogEntry>,
     websites: List<LocalWebsite>,
+    diagnostics: List<DiagnosticCheckResult>,
     nginxPort: Int,
     allowLan: Boolean,
     isNativeCoreLoaded: Boolean,
@@ -81,34 +97,46 @@ fun ConsoleScreen(
     appDataDir: String,
     onValidateNginx: () -> Unit,
     onVerifyNginx: () -> Unit,
+    onRunDiagnostics: () -> Unit,
+    onRefreshStatuses: () -> Unit,
+    onNotify: (String, Boolean) -> Unit,
     onClearLogs: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
     var activeTab by remember { mutableStateOf(ConsoleTab.LIVE_LOGS) }
     var sourceFilter by remember { mutableStateOf("all") }
+    var logsPaused by remember { mutableStateOf(false) }
+    var frozenLogs by remember { mutableStateOf<List<LogEntry>>(emptyList()) }
+    var errorSearchQuery by remember { mutableStateOf("") }
     var commandInput by remember { mutableStateOf("") }
+    val commandHistory = remember { mutableStateListOf("help", "status", "nginx -t", "sites") }
 
     val terminalLines = remember {
         mutableStateListOf(
-            "A10 Web Server Sandbox Inspector v${BuildConfig.VERSION_NAME}",
-            "Type 'help' for supported local diagnostic commands."
+            "A10 Web Server Console v${BuildConfig.VERSION_NAME} [App Shell]",
+            "Type 'help' for local runtime inspection commands."
         )
     }
 
+    val displayedLogsSource = if (logsPaused) frozenLogs else logs
     val runningEngines = statuses.values.count { it.state == EngineState.RUNNING }
     val warningCount = logs.count { it.severity == LogSeverity.WARNING }
     val errorCount = logs.count { it.severity == LogSeverity.ERROR || it.severity == LogSeverity.CRITICAL }
 
-    val visibleLogs = remember(logs, activeTab, sourceFilter) {
+    val visibleLogs = remember(displayedLogsSource, activeTab, sourceFilter, errorSearchQuery) {
         val base = if (activeTab == ConsoleTab.ERROR_LOGS) {
-            logs.filter {
-                it.severity == LogSeverity.WARNING ||
+            displayedLogsSource.filter {
+                (it.severity == LogSeverity.WARNING ||
                     it.severity == LogSeverity.ERROR ||
-                    it.severity == LogSeverity.CRITICAL
+                    it.severity == LogSeverity.CRITICAL) &&
+                    (errorSearchQuery.isBlank() ||
+                        it.message.contains(errorSearchQuery, ignoreCase = true) ||
+                        it.source.contains(errorSearchQuery, ignoreCase = true))
             }
         } else if (sourceFilter == "all") {
-            logs
+            displayedLogsSource
         } else {
-            logs.filter { it.source.equals(sourceFilter, ignoreCase = true) }
+            displayedLogsSource.filter { it.source.equals(sourceFilter, ignoreCase = true) }
         }
         base.asReversed()
     }
@@ -116,15 +144,20 @@ fun ConsoleScreen(
     fun executeInspectorCommand(raw: String) {
         val cmd = raw.trim()
         if (cmd.isEmpty()) return
+        if (!commandHistory.contains(cmd)) {
+            commandHistory.add(0, cmd)
+            if (commandHistory.size > 8) commandHistory.removeAt(commandHistory.lastIndex)
+        }
         terminalLines.add("a10@android:~$ $cmd")
         when (cmd.lowercase(Locale.US)) {
             "help" -> {
-                terminalLines.add("Supported local commands:")
-                terminalLines.add("  status    - Show live Nginx & module status")
-                terminalLines.add("  nginx -t  - Run native Nginx configuration validation")
+                terminalLines.add("Local inspection commands:")
+                terminalLines.add("  status    - Live Nginx & engine summary")
+                terminalLines.add("  nginx -t  - Validate nginx.conf syntax")
                 terminalLines.add("  verify    - Verify liba10_nginx.so & liba10_core.so")
-                terminalLines.add("  sites     - List local folders under websites/")
-                terminalLines.add("  paths     - Print nativeLibDir and appDataDir")
+                terminalLines.add("  sites     - List registered local websites")
+                terminalLines.add("  paths     - Print nativeLibDir & appDataDir")
+                terminalLines.add("  diag      - Execute full diagnostics suite")
                 terminalLines.add("  clear     - Clear terminal buffer")
             }
             "clear" -> terminalLines.clear()
@@ -132,14 +165,20 @@ fun ConsoleScreen(
                 val nginx = statuses[EngineType.NGINX]
                 terminalLines.add("Nginx: ${nginx?.state ?: EngineState.NOT_INSTALLED} (PID=${nginx?.pid ?: "-"}, port=$nginxPort, lan=$allowLan)")
                 terminalLines.add("Version: ${nginx?.version ?: "unknown"} | JNI Core: ${if (isNativeCoreLoaded) "loaded" else "not loaded"}")
+                terminalLines.add("PHP CLI/FPM: Phase 02 | Apache: Phase 03 | MariaDB: Phase 04")
             }
             "nginx -t" -> {
-                terminalLines.add("Triggering native nginx -t check (see Live Logs for output)...")
+                terminalLines.add("Running native nginx -t validation (check Live Logs)...")
                 onValidateNginx()
             }
             "verify" -> {
                 terminalLines.add("Verifying native runtime libraries...")
                 onVerifyNginx()
+            }
+            "diag" -> {
+                terminalLines.add("Running diagnostics suite...")
+                onRunDiagnostics()
+                activeTab = ConsoleTab.DIAGNOSTICS
             }
             "sites" -> {
                 if (websites.isEmpty()) {
@@ -147,7 +186,8 @@ fun ConsoleScreen(
                 } else {
                     websites.forEach { site ->
                         val mark = if (site.isActiveRoot) "*" else "-"
-                        terminalLines.add("$mark ${site.folderName} (${site.fileCount} files)")
+                        val saf = site.safDisplayPath?.let { " [SAF: $it]" }.orEmpty()
+                        terminalLines.add("$mark ${site.name} (/${site.folderName}, ${site.fileCount} files)$saf")
                     }
                 }
             }
@@ -219,14 +259,16 @@ fun ConsoleScreen(
 
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ConsoleTab.entries.forEach { tab ->
                     FilterChip(
                         selected = activeTab == tab,
                         onClick = { activeTab = tab },
-                        label = { Text(tab.label, fontSize = 11.sp) },
+                        label = { Text(tab.label, fontSize = 12.sp) },
                         shape = RoundedCornerShape(10.dp),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = A10PrimaryBlue,
@@ -247,13 +289,30 @@ fun ConsoleScreen(
         when (activeTab) {
             ConsoleTab.LIVE_LOGS, ConsoleTab.ERROR_LOGS -> {
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (activeTab == ConsoleTab.LIVE_LOGS) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (activeTab == ConsoleTab.ERROR_LOGS) {
+                            OutlinedTextField(
+                                value = errorSearchQuery,
+                                onValueChange = { errorSearchQuery = it },
+                                placeholder = { Text("Search warnings/errors...", fontSize = 12.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Search, contentDescription = null, tint = A10TextSecondary)
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = A10SurfaceSlate,
+                                    unfocusedContainerColor = A10SurfaceSlate,
+                                    focusedBorderColor = A10PrimaryBlue,
+                                    unfocusedBorderColor = A10SurfaceBorder
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 listOf("all", "nginx", "installer", "app").forEach { src ->
                                     FilterChip(
                                         selected = sourceFilter == src,
@@ -263,19 +322,43 @@ fun ConsoleScreen(
                                     )
                                 }
                             }
-                        } else {
-                            Text(
-                                text = "Warnings & Errors",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = A10TextPrimary
-                            )
                         }
-                        OutlinedButton(
-                            onClick = onClearLogs,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, A10SurfaceBorder)
-                        ) {
-                            Text("Clear", fontSize = 12.sp)
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (!logsPaused) {
+                                        frozenLogs = logs.toList()
+                                    }
+                                    logsPaused = !logsPaused
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, A10SurfaceBorder)
+                            ) {
+                                Icon(
+                                    imageVector = if (logsPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (logsPaused) "Resume" else "Pause", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = onRefreshStatuses,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, A10SurfaceBorder)
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Refresh", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = onClearLogs,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, A10SurfaceBorder)
+                            ) {
+                                Text("Clear", fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -348,20 +431,46 @@ fun ConsoleScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Local Diagnostics Console",
+                                    text = "App Shell Inspector",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = A10TextPrimary
                                 )
-                                OutlinedButton(
-                                    onClick = { terminalLines.clear() },
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, A10SurfaceBorder)
-                                ) {
-                                    Text("Clear", fontSize = 11.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(terminalLines.joinToString("\n")))
+                                            onNotify("Copied terminal output", false)
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, A10SurfaceBorder)
+                                    ) {
+                                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    }
+                                    OutlinedButton(
+                                        onClick = { terminalLines.clear() },
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, A10SurfaceBorder)
+                                    ) {
+                                        Text("Clear", fontSize = 11.sp)
+                                    }
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                commandHistory.forEach { preset ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { executeInspectorCommand(preset) },
+                                        label = { Text(preset, fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
 
                             Column(
                                 modifier = Modifier
@@ -421,7 +530,7 @@ fun ConsoleScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Sandbox note: Built-in commands inspect app runtime state safely; unrestricted OS shell is intentionally disabled.",
+                                text = "PHP CLI, MariaDB Client, and MySQL Client console modes unlock in Phases 02–05.",
                                 fontSize = 11.sp,
                                 color = A10TextSecondary
                             )
@@ -442,7 +551,7 @@ fun ConsoleScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Runtime Diagnostics", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
+                            Text("System Diagnostics", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
                             DiagnosticRow("App Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
                             DiagnosticRow("Android SDK", "${Build.VERSION.SDK_INT} (${Build.SUPPORTED_ABIS.joinToString()})")
                             DiagnosticRow("JNI Supervisor", if (isNativeCoreLoaded) "Loaded (liba10_core.so)" else "Not Loaded")
@@ -451,18 +560,65 @@ fun ConsoleScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = onVerifyNginx,
+                                    onClick = onRunDiagnostics,
                                     shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue)
+                                    colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Verify Runtime", fontSize = 12.sp)
+                                    Text("Run All Tests", fontSize = 12.sp)
                                 }
                                 OutlinedButton(
-                                    onClick = onValidateNginx,
+                                    onClick = {
+                                        val report = buildString {
+                                            appendLine("A10 Web Server Diagnostic Report v${BuildConfig.VERSION_NAME}")
+                                            appendLine("SDK=${Build.VERSION.SDK_INT} ABI=${Build.SUPPORTED_ABIS.joinToString()}")
+                                            appendLine("JNI=${isNativeCoreLoaded}")
+                                            diagnostics.forEach { d ->
+                                                appendLine("[${if (d.passed) "PASS" else "FAIL"}] ${d.name}: ${d.detail}")
+                                            }
+                                        }
+                                        clipboard.setText(AnnotatedString(report))
+                                        onNotify("Copied diagnostic report", false)
+                                    },
                                     shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, A10SurfaceBorder)
+                                    border = BorderStroke(1.dp, A10SurfaceBorder),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Run nginx -t", fontSize = 12.sp)
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Copy Report", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                items(diagnostics) { check ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
+                        border = BorderStroke(
+                            1.dp,
+                            if (check.passed) A10SuccessGreen.copy(alpha = 0.4f) else A10ErrorRed.copy(alpha = 0.5f)
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = if (check.passed) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                                contentDescription = null,
+                                tint = if (check.passed) A10SuccessGreen else A10ErrorRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(check.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = A10TextPrimary)
+                                Text(check.detail, fontSize = 12.sp, color = A10TextSecondary)
+                                check.suggestion?.let { tip ->
+                                    Text("Fix: $tip", fontSize = 11.sp, color = A10WarningAmber)
                                 }
                             }
                         }

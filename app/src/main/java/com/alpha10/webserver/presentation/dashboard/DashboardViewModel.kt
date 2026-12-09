@@ -5,17 +5,24 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.alpha10.webserver.application.manager.ServerCoreManager
+import com.alpha10.webserver.domain.model.AppLanguage
+import com.alpha10.webserver.domain.model.AppThemeMode
 import com.alpha10.webserver.domain.model.DeviceMetrics
+import com.alpha10.webserver.domain.model.DiagnosticCheckResult
 import com.alpha10.webserver.domain.model.EngineStatus
 import com.alpha10.webserver.domain.model.EngineType
+import com.alpha10.webserver.domain.model.LocalFileEntry
 import com.alpha10.webserver.domain.model.LocalWebsite
 import com.alpha10.webserver.domain.model.LogEntry
 import com.alpha10.webserver.infrastructure.nativebridge.NativeProcessSupervisor
+import com.alpha10.webserver.infrastructure.storage.AppUserSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 
 data class DashboardUiState(
     val isBusy: Boolean = false,
@@ -28,6 +35,7 @@ class DashboardViewModel(
 ) : ViewModel() {
 
     val engineStatuses: StateFlow<Map<EngineType, EngineStatus>> = coreManager.engineStatuses
+    val userSettings: StateFlow<AppUserSettings> = coreManager.userSettings
     val nginxPort: StateFlow<Int> = coreManager.nginxPort
     val allowLanAccess: StateFlow<Boolean> = coreManager.allowLanAccess
     val lanAddresses: StateFlow<List<String>> = coreManager.lanAddresses
@@ -35,6 +43,7 @@ class DashboardViewModel(
     val websites: StateFlow<List<LocalWebsite>> = coreManager.websites
     val activeWebsiteFolder: StateFlow<String> = coreManager.activeWebsiteFolder
     val deviceMetrics: StateFlow<DeviceMetrics> = coreManager.deviceMetrics
+    val diagnostics: StateFlow<List<DiagnosticCheckResult>> = coreManager.diagnostics
 
     private val _uiState = MutableStateFlow(DashboardUiState())
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -48,7 +57,10 @@ class DashboardViewModel(
     val appDataRootPath: String
         get() = coreManager.storageManager.rootDir.absolutePath
 
-    fun refresh() = launchAction("Refreshed status") {
+    val nginxConfFile: File
+        get() = coreManager.getNginxConfFile()
+
+    fun refresh() = launchAction("Refreshed server status") {
         coreManager.refreshStatuses()
         Result.success(Unit)
     }
@@ -77,12 +89,142 @@ class DashboardViewModel(
         coreManager.updateNginxNetworkConfig(port, allowLan)
     }
 
-    fun createWebsite(name: String) = launchAction("Created local website project") {
-        coreManager.createWebsite(name)
+    fun createWebsite(name: String, safTreeUri: Uri? = null) = launchAction(
+        if (safTreeUri != null) "Created & synced website from SAF folder" else "Created local website project"
+    ) {
+        coreManager.createWebsite(name, safTreeUri).map { }
     }
 
     fun activateWebsite(folderName: String) = launchAction("Active document root set to $folderName") {
         coreManager.activateWebsite(folderName)
+    }
+
+    fun syncWebsiteFromSaf(siteId: String) {
+        viewModelScope.launch {
+            _uiState.value = DashboardUiState(isBusy = true)
+            val res = coreManager.syncWebsiteFromSaf(siteId)
+            _uiState.value = res.fold(
+                onSuccess = { count ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = "Synced $count file(s) from SAF project folder",
+                        isBannerError = false
+                    )
+                },
+                onFailure = { err ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = err.message ?: "SAF folder sync failed",
+                        isBannerError = true
+                    )
+                }
+            )
+        }
+    }
+
+    fun relinkWebsiteSafFolder(siteId: String, treeUri: Uri) {
+        viewModelScope.launch {
+            _uiState.value = DashboardUiState(isBusy = true)
+            val res = coreManager.relinkWebsiteSafFolder(siteId, treeUri)
+            _uiState.value = res.fold(
+                onSuccess = { count ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = "Updated SAF project folder ($count files synced)",
+                        isBannerError = false
+                    )
+                },
+                onFailure = { err ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = err.message ?: "Unable to link SAF folder",
+                        isBannerError = true
+                    )
+                }
+            )
+        }
+    }
+
+    fun renameWebsite(siteId: String, newName: String) = launchAction("Website renamed") {
+        coreManager.renameWebsite(siteId, newName)
+    }
+
+    fun removeWebsiteFromApp(siteId: String) = launchAction("Removed website from app (files preserved)") {
+        coreManager.removeWebsiteFromApp(siteId)
+    }
+
+    fun deleteWebsiteAndFiles(siteId: String) = launchAction("Deleted website and its local files") {
+        coreManager.deleteWebsiteAndFiles(siteId)
+    }
+
+    suspend fun listDirectory(dir: File): Result<List<LocalFileEntry>> = coreManager.listDirectory(dir)
+    suspend fun createFile(parentDir: File, fileName: String): Result<File> = coreManager.createFile(parentDir, fileName)
+    suspend fun createFolder(parentDir: File, folderName: String): Result<File> = coreManager.createFolder(parentDir, folderName)
+    suspend fun renameFileEntry(target: File, newName: String): Result<File> = coreManager.renameFileEntry(target, newName)
+    suspend fun deleteFileEntry(target: File): Result<Unit> = coreManager.deleteFileEntry(target)
+    suspend fun readEditableTextFile(file: File): Result<String> = coreManager.readEditableTextFile(file)
+    suspend fun saveEditableTextFile(file: File, content: String): Result<Unit> = coreManager.saveEditableTextFile(file, content)
+    suspend fun readNginxLogFile(logName: String): String = coreManager.readNginxLogFile(logName)
+
+    fun runDiagnostics() {
+        viewModelScope.launch {
+            _uiState.value = DashboardUiState(isBusy = true)
+            val results = coreManager.runDiagnosticsSuite()
+            val passed = results.count { it.passed }
+            _uiState.value = DashboardUiState(
+                isBusy = false,
+                bannerMessage = "Diagnostics finished: $passed / ${results.size} checks passed",
+                isBannerError = passed < results.size
+            )
+        }
+    }
+
+    fun updateAppearance(themeMode: AppThemeMode, language: AppLanguage) = launchAction("Updated appearance preferences") {
+        coreManager.updateAppearance(themeMode, language)
+    }
+
+    fun updateSecurityAndLogging(confirmDestructive: Boolean, debugLogging: Boolean) = launchAction("Updated security preferences") {
+        coreManager.updateSecurityAndLogging(confirmDestructive, debugLogging)
+    }
+
+    fun clearTempCache() = launchAction("Cleared temporary runtime files") {
+        coreManager.clearTempCache()
+    }
+
+    fun resetAppSettingsOnly() = launchAction("App settings reset (websites preserved)") {
+        coreManager.resetAppSettingsOnly()
+    }
+
+    fun exportBackupZip(streamOpener: (Uri) -> OutputStream?, uri: Uri) {
+        viewModelScope.launch {
+            _uiState.value = DashboardUiState(isBusy = true)
+            val stream = streamOpener(uri)
+            if (stream == null) {
+                _uiState.value = DashboardUiState(
+                    isBusy = false,
+                    bannerMessage = "Unable to open backup destination",
+                    isBannerError = true
+                )
+                return@launch
+            }
+            val result = stream.use { coreManager.exportOfflineBackup(it) }
+            _uiState.value = result.fold(
+                onSuccess = { count ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = "Backup ZIP saved ($count files archived)",
+                        isBannerError = false
+                    )
+                },
+                onFailure = { err ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = err.message ?: "Backup export failed",
+                        isBannerError = true
+                    )
+                }
+            )
+        }
     }
 
     fun importRuntimeZip(streamOpener: (Uri) -> InputStream?, uri: Uri) {
@@ -115,6 +257,10 @@ class DashboardViewModel(
                 }
             )
         }
+    }
+
+    fun notifyBanner(message: String, isError: Boolean = false) {
+        _uiState.value = _uiState.value.copy(bannerMessage = message, isBannerError = isError)
     }
 
     fun clearLogs() {
