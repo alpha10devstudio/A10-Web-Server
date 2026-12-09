@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">A10 Web Server</string>
+    <string name="app_tagline">Your Android. Your Server.</string>
+    <string name="publisher_name">Alpha 10 Dev Studio</string>
+    <string name="notification_channel_name">A10 Server Service</string>
+    <string name="notification_channel_desc">Keeps active local web server engines supervised</string>
+</resources>

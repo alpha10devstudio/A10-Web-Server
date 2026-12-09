@@ -1,0 +1,744 @@
+A10 Web Server
+
+Technical Foundation Document (TFD)
+
+Document Version: 1.0.0
+Project Status: Foundation Planning
+Product: A10 Web Server
+Developer / Publisher: Alpha 10 Dev Studio
+Primary Platform: Android
+Development Environment: Mobile + Acode + GitHub Actions
+Architecture: Modular Native Android Application
+
+---
+
+1. Project Overview
+
+A10 Web Server একটি পূর্ণাঙ্গ Android-based Local Web Hosting এবং Development Environment।
+
+এর উদ্দেশ্য হলো Android Smartphone-কে একটি কার্যকর Web Server Environment-এ রূপান্তর করা, যেখানে ব্যবহারকারীরা PHP Website, Database-driven Application এবং অন্যান্য Web Project পরিচালনা করতে পারবেন।
+
+অ্যাপটি নিচের প্রযুক্তিগুলো সমর্থন করবে:
+
+- Nginx
+- Apache HTTP Server
+- PHP CLI
+- PHP-FPM
+- MariaDB
+- MySQL
+- phpMyAdmin
+- Localhost এবং LAN Hosting
+- Website Management
+- Database Management
+- File Management
+- Server Monitoring
+
+1.1 Core Philosophy
+
+1. Mobile-first Development।
+2. Modular Architecture।
+3. Independent Engine Management।
+4. Secure Runtime Management।
+5. Minimum Resource Consumption।
+6. Offline-first Runtime Operation।
+7. Extensible Engine Architecture।
+8. No unnecessary dependencies।
+9. Stable and predictable behavior।
+10. Backward-compatible configuration management।
+
+2. Final Technology Decisions
+
+Category| Selected Technology
+Development| Mobile-only workflow
+Code Editor| Acode
+Source Control| GitHub
+CI/CD| GitHub Actions
+Android Language| Kotlin
+UI Framework| Jetpack Compose
+Architecture| MVVM + Repository
+HTTP Engine 1| Nginx
+HTTP Engine 2| Apache
+PHP Runtime| PHP CLI + PHP-FPM
+Database 1| MariaDB
+Database 2| MySQL
+Database Interface| phpMyAdmin
+Native Build| Android NDK + CMake
+Build System| Gradle
+Primary ABI| arm64-v8a
+
+Important: Apache এবং Nginx বিকল্প Web Server Engine হিসেবে কাজ করবে। একই Port-এ একই সময়ে উভয় Engine চালু করা যাবে না।
+
+MariaDB ও MySQL-ও পৃথক Database Engine Profile হিসেবে পরিচালিত হবে। একই Data Directory দুই Engine-এর মধ্যে শেয়ার করা যাবে না।
+
+3. Development Environment
+
+3.1 Mobile Development Workflow
+
+প্রজেক্টের সম্পূর্ণ Source Code মোবাইল থেকে পরিচালনা করতে হবে।
+
+Required Tools:
+
+- Acode: Source Code Editing।
+- GitHub: Repository Management।
+- GitHub Actions: Automated Build।
+- Google AI Studio: Coding Assistance।
+- Android Device: APK Installation and Testing।
+
+কোনো Development Task-এর জন্য Desktop Android Studio বাধ্যতামূলক করা যাবে না।
+
+Native compilation, APK packaging এবং automated testing GitHub Actions-এর মাধ্যমে পরিচালিত হবে।
+
+3.2 Build Architecture
+
+Build System তিনটি পৃথক Layer-এ বিভক্ত থাকবে।
+
+Layer A: Android Application
+
+- Kotlin
+- Jetpack Compose
+- Gradle
+- Android SDK
+
+Layer B: Native Runtime
+
+- Nginx
+- Apache
+- PHP
+- MariaDB
+- MySQL
+
+Layer C: CI/CD
+
+- GitHub Actions
+- Linux Build Environment
+- Android NDK
+- CMake
+- Runtime Packaging
+- APK Assembly
+
+প্রতিটি Native Engine-এর Build আলাদাভাবে সম্পন্ন হবে। সফল Build ছাড়া কোনো Binary Release Package-এ যুক্ত করা যাবে না।
+
+4. Application Architecture
+
+A10 Web Server Modular Architecture অনুসরণ করবে।
+
+প্রধান Architecture:
+
+A10 Web Server
+│
+├── Presentation Layer
+│   ├── Dashboard
+│   ├── Websites
+│   ├── File Manager
+│   ├── PHP Manager
+│   ├── Web Server Manager
+│   ├── Database Manager
+│   ├── Console
+│   └── Settings
+│
+├── Application Layer
+│   ├── Use Cases
+│   ├── Service Controllers
+│   ├── Runtime Installer
+│   └── Configuration Manager
+│
+├── Domain Layer
+│   ├── Engine Interfaces
+│   ├── Engine States
+│   ├── Dependencies
+│   └── Business Rules
+│
+├── Infrastructure Layer
+│   ├── Process Management
+│   ├── File System
+│   ├── Networking
+│   ├── Runtime Storage
+│   └── Logging
+│
+└── Native Runtime
+    ├── Nginx
+    ├── Apache
+    ├── PHP
+    ├── MariaDB
+    └── MySQL
+
+UI কখনো সরাসরি Native Engine পরিচালনা করবে না। সব Engine Operation Core Manager-এর মাধ্যমে সম্পন্ন হবে।
+
+5. Engine Management Architecture
+
+প্রতিটি Engine-এর জন্য Common Interface থাকবে।
+
+interface ServerEngine {
+    suspend fun install(): Result<Unit>
+    suspend fun start(): Result<Unit>
+    suspend fun stop(): Result<Unit>
+    suspend fun restart(): Result<Unit>
+    suspend fun getStatus(): EngineStatus
+    suspend fun validate(): Result<Unit>
+}
+
+প্রতিটি Engine-এর নিজস্ব Implementation থাকবে।
+
+ServerEngine
+│
+├── NginxEngine
+├── ApacheEngine
+├── PhpCliEngine
+├── PhpFpmEngine
+├── MariaDbEngine
+└── MySqlEngine
+
+প্রতিটি Engine-এর State:
+
+- NOT_INSTALLED
+- INSTALLING
+- STOPPED
+- STARTING
+- RUNNING
+- STOPPING
+- ERROR
+- UPDATING
+
+একটি Engine-এর Error অন্য Engine-এর Status ভুলভাবে পরিবর্তন করতে পারবে না।
+
+6. Web Server Architecture
+
+দুটি Web Server Engine সমর্থিত হবে।
+
+6.1 Nginx
+
+প্রাথমিক Production Web Server হিসেবে Nginx ব্যবহৃত হবে।
+
+Features:
+
+- HTTP Server
+- HTTPS Support
+- Reverse Proxy
+- Static File Serving
+- PHP-FPM Integration
+- Multiple Server Blocks
+- Custom Port
+- Access Logs
+- Error Logs
+- Configuration Validation
+
+6.2 Apache
+
+Apache একটি দ্বিতীয় Web Server Option হিসেবে থাকবে।
+
+Features:
+
+- HTTP Server
+- HTTPS Support
+- Virtual Hosts
+- Directory Configuration
+- Rewrite Rules
+- PHP-FPM Integration
+- Access Logs
+- Error Logs
+- Module Configuration
+
+প্রাথমিক Apache Integration-এ PHP-FPM ব্যবহার করা হবে। "mod_php" ঐচ্ছিক এবং পৃথক Compatibility Review ছাড়া যুক্ত করা হবে না।
+
+6.3 Engine Selection
+
+ব্যবহারকারী নির্বাচন করতে পারবেন:
+
+- Nginx Only
+- Apache Only
+
+ভবিষ্যতে পৃথক Port-এ একাধিক Web Server চালানোর Advanced Mode বিবেচনা করা যাবে।
+
+7. PHP Runtime Architecture
+
+PHP হবে Web Server এবং Database-এর মধ্যে Application Runtime।
+
+Required Components:
+
+- PHP CLI
+- PHP-FPM
+- php.ini
+- PHP Extensions
+- OPcache
+- Composer CLI
+
+প্রাথমিক Extension List:
+
+Core
+ctype
+curl
+fileinfo
+gd
+intl
+mbstring
+mysqli
+openssl
+PDO
+pdo_mysql
+session
+simplexml
+xml
+zip
+zlib
+opcache
+
+প্রতিটি Extension-এর Compatibility যাচাই করে Build করতে হবে।
+
+PHP Configuration:
+
+- Memory Limit
+- Upload Max Filesize
+- Post Max Size
+- Max Execution Time
+- Max Input Time
+- Display Errors
+- Error Reporting
+- Timezone
+- Session Configuration
+- OPcache Configuration
+
+PHP CLI এবং PHP-FPM পৃথকভাবে পরিচালনা করা যাবে।
+
+8. Database Architecture
+
+দুটি Database Engine সমর্থিত হবে।
+
+8.1 MariaDB
+
+প্রথম Production Database Engine।
+
+Features:
+
+- Server Initialization
+- Start / Stop / Restart
+- Database Creation
+- Database Deletion
+- User Management
+- Privilege Management
+- SQL Import
+- SQL Export
+- Backup
+- Restore
+- Error Logs
+
+8.2 MySQL
+
+Oracle MySQL Server-এর জন্য পৃথক Native Android Build এবং Integration প্রয়োজন হবে।
+
+MySQL Integration-এ যাচাই করতে হবে:
+
+- Android Bionic Compatibility
+- Native Dependencies
+- Storage Compatibility
+- Initialization
+- Authentication
+- Networking
+- Database Integrity
+- Version Compatibility
+
+MySQL Server সফলভাবে Port ও Test না হওয়া পর্যন্ত সেটিকে Experimental হিসেবে দেখাতে হবে।
+
+MariaDB এবং MySQL-এর জন্য পৃথক Data Directory, Configuration ও Runtime Version থাকবে।
+
+8.3 Database Directory
+
+database/
+│
+├── mariadb/
+│   ├── data/
+│   ├── config/
+│   └── logs/
+│
+└── mysql/
+    ├── data/
+    ├── config/
+    └── logs/
+
+এক Engine-এর Data অন্য Engine দিয়ে সরাসরি Open করা যাবে না।
+
+9. phpMyAdmin Integration
+
+phpMyAdmin একটি Optional Web-based Database Administration Tool হিসেবে যুক্ত হবে।
+
+Features:
+
+- Database Overview
+- Table Management
+- SQL Query
+- Import / Export
+- User Privileges
+- Structure Management
+- Database Operations
+
+এটি নিজস্ব Website হিসেবে Runtime-এর মধ্যে সংরক্ষিত থাকবে।
+
+প্রাথমিকভাবে Localhost-only Access বাধ্যতামূলক হবে।
+
+10. Website Management
+
+প্রতিটি Website-এর পৃথক Configuration থাকবে।
+
+Website Model:
+
+Website
+│
+├── ID
+├── Name
+├── Document Root
+├── Web Server
+├── HTTP Port
+├── HTTPS Port
+├── PHP Enabled
+├── PHP Configuration
+├── Status
+└── Created At
+
+Features:
+
+- Add Website
+- Edit Website
+- Delete Website
+- Enable / Disable
+- Custom Document Root
+- Custom Port
+- PHP Enable / Disable
+- Website Configuration
+- Website Logs
+
+প্রতিটি Website-এর জন্য উপযুক্ত Nginx Server Block অথবা Apache Virtual Host তৈরি হবে।
+
+11. Runtime Storage Architecture
+
+Android-এর App Internal Storage-এ Engine Runtime সংরক্ষিত হবে।
+
+প্রস্তাবিত Structure:
+
+files/
+│
+├── a10/
+│   ├── runtime/
+│   │   ├── nginx/
+│   │   ├── apache/
+│   │   ├── php/
+│   │   ├── mariadb/
+│   │   └── mysql/
+│   │
+│   ├── websites/
+│   ├── database/
+│   ├── config/
+│   ├── logs/
+│   ├── backups/
+│   ├── temp/
+│   └── metadata/
+
+ব্যবহারকারীর Website Storage-এর জন্য Android Storage Access Framework ব্যবহার করা যাবে।
+
+Runtime Binary এবং Database Data-এর জন্য App Internal Storage অগ্রাধিকার পাবে।
+
+12. Core Features
+
+প্রধান Feature Modules:
+
+1. Server Dashboard
+2. Web Server Manager
+3. PHP Manager
+4. Database Manager
+5. Website Manager
+6. File Manager
+7. phpMyAdmin
+8. Server Console
+9. Resource Monitor
+10. Network Manager
+11. Configuration Editor
+12. Backup Manager
+13. Runtime Manager
+14. Security Manager
+15. Diagnostic Tool
+
+প্রতিটি Module স্বাধীনভাবে তৈরি ও পরীক্ষা করতে হবে।
+
+13. Android Background Service
+
+Server পরিচালনার জন্য Foreground Service ব্যবহার করা হবে।
+
+Responsibilities:
+
+- Engine Lifecycle Management
+- Process Monitoring
+- Server Notifications
+- Controlled Recovery
+- Service Status
+- Shutdown Handling
+
+Android Version অনুযায়ী Foreground Service Type, Permission এবং Background Execution Policy মেনে চলতে হবে।
+
+Force Stop বা OS Process Termination-এর পর স্বয়ংক্রিয়ভাবে Server চালু রাখার নিশ্চয়তা দেওয়া যাবে না।
+
+14. Network Architecture
+
+Default Configuration:
+
+Service| Default Port
+Nginx / Apache HTTP| 8080
+HTTPS| 8443
+MariaDB| 3306
+MySQL| 3307
+PHP-FPM| Unix Socket
+
+সব Port পরিবর্তনযোগ্য হবে।
+
+Database-এর TCP Port ডিফল্টভাবে Public/LAN Access-এর জন্য উন্মুক্ত থাকবে না।
+
+Localhost এবং LAN Access আলাদাভাবে নিয়ন্ত্রণ করা যাবে।
+
+15. Security Architecture
+
+Mandatory Security Rules:
+
+- No Default Public Database Access
+- Secure Password Storage
+- Runtime Checksum Verification
+- Restricted File Access
+- Admin Authentication
+- CSRF Protection
+- Secure Session Management
+- HTTPS Support
+- Configuration Validation
+- SQL Import Validation
+- Backup Integrity Verification
+- No Secrets in Logs
+
+Admin Panel এবং phpMyAdmin-এর জন্য পৃথক Access Control থাকবে।
+
+16. Logging & Diagnostics
+
+প্রতিটি Engine-এর পৃথক Log File থাকবে।
+
+logs/
+│
+├── app/
+├── nginx/
+├── apache/
+├── php/
+├── mariadb/
+├── mysql/
+└── installer/
+
+প্রতিটি Log-এ Timestamp, Severity এবং Message থাকবে।
+
+Severity:
+
+- DEBUG
+- INFO
+- WARNING
+- ERROR
+- CRITICAL
+
+Sensitive Information Log করা যাবে না।
+
+17. Backup & Recovery
+
+Backup System-এ থাকবে:
+
+- Website Backup
+- Database Backup
+- Configuration Backup
+- Full Project Backup
+- Selective Restore
+
+Database Backup-এর ক্ষেত্রে Engine-উপযোগী Backup Method ব্যবহার করতে হবে।
+
+Database-এর Running Data Directory সরাসরি Copy করে নির্ভরযোগ্য Backup হয়েছে বলে ধরে নেওয়া যাবে না।
+
+Restore করার আগে Backup Integrity Check করতে হবে।
+
+18. Native Build & Packaging
+
+প্রাথমিক Target ABI:
+
+arm64-v8a
+
+পরবর্তী Target:
+
+armeabi-v7a
+
+প্রতিটি Engine-এর জন্য পৃথক Build Workflow থাকবে।
+
+.github/workflows/
+│
+├── android-build.yml
+├── nginx-build.yml
+├── apache-build.yml
+├── php-build.yml
+├── mariadb-build.yml
+├── mysql-build.yml
+└── release.yml
+
+Build Pipeline-এ থাকবে:
+
+1. Source Checkout
+2. Dependency Verification
+3. Native Configuration
+4. Compilation
+5. Binary Validation
+6. Packaging
+7. Checksum Generation
+8. Artifact Upload
+
+সব Native Binary Android-এর জন্য Build করা হয়েছে কিনা যাচাই করতে হবে।
+
+19. Release Strategy
+
+Version 0.1.0 — Foundation
+
+- Android App Foundation
+- Dashboard
+- Core Manager
+- Nginx Integration
+- Basic HTTP Hosting
+
+Version 0.2.0 — PHP
+
+- PHP CLI
+- PHP-FPM
+- PHP Configuration
+- PHP Extensions
+
+Version 0.3.0 — Apache
+
+- Apache Integration
+- Virtual Hosts
+- Server Selection
+
+Version 0.4.0 — Database
+
+- MariaDB Integration
+- Database Management
+- SQL Import / Export
+
+Version 0.5.0 — MySQL
+
+- MySQL Native Port
+- MySQL Integration
+- Compatibility Tests
+
+Version 0.6.0 — Management Tools
+
+- Website Manager
+- File Manager
+- phpMyAdmin
+- Console
+
+Version 0.8.0 — Advanced Features
+
+- Network Manager
+- HTTPS
+- Monitoring
+- Backup & Restore
+
+Version 1.0.0 — Stable Release
+
+- Complete Engine Integration
+- Security Testing
+- Performance Optimization
+- Documentation
+- Stable APK
+
+20. Testing Requirements
+
+Release-এর আগে প্রতিটি Engine-এর পৃথক Test এবং Integrated Test চালাতে হবে।
+
+বিশেষভাবে পরীক্ষা করতে হবে:
+
+- Clean Installation
+- Runtime Installation
+- Engine Startup
+- Engine Shutdown
+- Port Conflict
+- PHP Execution
+- Database Connection
+- Website Routing
+- LAN Access
+- SQL Import / Export
+- File Permissions
+- Background Execution
+- Process Recovery
+- Low Memory Handling
+- Data Integrity
+- Configuration Migration
+
+একটি Phase-এর Acceptance Test পাস না করলে পরবর্তী নির্ভরশীল Phase-এ যাওয়া যাবে না।
+
+21. Development Rules
+
+এই নিয়মগুলো পুরো Development Process-এ বাধ্যতামূলক।
+
+1. বিদ্যমান কার্যকর Feature অকারণে পরিবর্তন করা যাবে না।
+2. Placeholder Implementation গ্রহণযোগ্য নয়।
+3. Mock Server-কে Real Server হিসেবে দেখানো যাবে না।
+4. কোনো Engine Integration অসম্পূর্ণ হলে স্পষ্টভাবে Experimental দেখাতে হবে।
+5. প্রতিটি Module-এর পৃথক Test থাকতে হবে।
+6. একই কাজের জন্য অপ্রয়োজনীয় Duplicate Code তৈরি করা যাবে না।
+7. সব Configuration Validation করতে হবে।
+8. Error Handling বাধ্যতামূলক।
+9. Hardcoded Secret ব্যবহার করা যাবে না।
+10. কোনো Feature সম্পন্ন ঘোষণা করার আগে বাস্তবে পরীক্ষা করতে হবে।
+11. প্রতিটি Release-এ Changelog রাখতে হবে।
+12. Third-party License এবং Attribution বজায় রাখতে হবে।
+13. Runtime Update-এর সময় ব্যবহারকারীর Database অক্ষত রাখতে হবে।
+14. Unsupported Android Environment-এ স্পষ্ট Error দেখাতে হবে।
+15. নতুন Feature যোগ করার আগে বিদ্যমান Module-এর Compatibility পরীক্ষা করতে হবে।
+
+22. Official Project Identity
+
+Application Name: A10 Web Server
+
+Publisher: Alpha 10 Dev Studio
+
+Package ID: "com.alpha10.webserver"
+
+Proposed Tagline: Your Android. Your Server.
+
+Product Category: Developer Tools / Web Server
+
+Primary Color: #2563EB
+
+Secondary Color: #0F172A
+
+Default Appearance: Dark
+
+Design Direction: Minimal, Professional, Developer-focused.
+
+23. Final Technical Decisions
+
+নিচের সিদ্ধান্তগুলো এই Foundation Document-এর জন্য অনুমোদিত:
+
+Decision| Final
+Mobile-only Development| YES
+Acode| YES
+GitHub Actions| YES
+Kotlin| YES
+Jetpack Compose| YES
+Nginx| YES
+Apache| YES
+PHP CLI| YES
+PHP-FPM| YES
+MariaDB| YES
+MySQL| YES
+phpMyAdmin| YES
+Modular Architecture| YES
+arm64-v8a First| YES
+
+Important Architecture Note: কোনো Engine-এর Android Compatibility, Build Process বা Runtime Stability যাচাই না করে সেটিকে Production-ready ঘোষণা করা যাবে না।
+
+---
+
+DOCUMENT STATUS
+
+A10 Web Server — Technical Foundation Document v1.0.0
+
+Status: FOUNDATION APPROVED FOR IMPLEMENTATION
+
+এই ডকুমেন্ট হবে A10 Web Server-এর Development-এর মূল Technical Reference। ভবিষ্যতের Implementation Plan, AI Coding Instructions, GitHub Issues, Build Workflows এবং Testing Procedures এই ডকুমেন্টের সঙ্গে সামঞ্জস্যপূর্ণ হতে হবে।
+
+Developed under Alpha 10 Dev Studio.

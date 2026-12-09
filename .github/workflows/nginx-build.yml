@@ -1,0 +1,59 @@
+name: Native Nginx Build (arm64-v8a)
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    paths:
+      - 'native/nginx/**'
+      - '.github/workflows/nginx-build.yml'
+
+jobs:
+  build-nginx:
+    name: Cross-compile Nginx for Android arm64-v8a
+    runs-on: ubuntu-22.04
+
+    env:
+      NDK_VERSION: 26.3.11579264
+      ANDROID_API: 26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl ca-certificates perl make file \
+            autoconf automake libtool pkg-config xz-utils
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build Nginx + OpenSSL + PCRE2 + zlib (arm64-v8a)
+        run: |
+          chmod +x native/nginx/build-nginx-android.sh
+          native/nginx/build-nginx-android.sh
+
+      - name: Verify Android ELF Binary & Generate Checksums
+        run: |
+          BIN="native/out/arm64-v8a/liba10_nginx.so"
+          test -f "$BIN"
+          file "$BIN"
+          file "$BIN" | grep -q "ARM aarch64"
+          "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h "$BIN" | grep -E "Machine:|Type:"
+          sha256sum "$BIN" > native/out/arm64-v8a/SHA256SUMS
+          cat native/out/arm64-v8a/SHA256SUMS
+
+      - name: Upload Nginx arm64-v8a artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nginx-arm64-v8a
+          path: native/out/arm64-v8a/
+          if-no-files-found: error

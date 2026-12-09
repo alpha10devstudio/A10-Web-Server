@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.A10WebServer" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#2563EB</item>
+        <item name="android:windowBackground">#0F172A</item>
+        <item name="android:statusBarColor">#0F172A</item>
+        <item name="android:navigationBarColor">#0F172A</item>
+    </style>
+</resources>

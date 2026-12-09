@@ -1,8 +1,31 @@
-node_modules/
-build/
-dist/
-coverage/
+# Gradle & Android
+.gradle/
+**/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Keystores & Signing Secrets (NEVER commit secrets)
+*.keystore
+*.jks
+keystore.properties
+signing/
+
+# Native build staging & downloaded tarballs
+native/work/
+native/out/
+app/src/main/jniLibs/**/*.so
+
+# IDE & OS
+.idea/
+*.iml
 .DS_Store
 *.log
+*.swp
+*.tmp
 .env*
-!.env.example

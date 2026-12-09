@@ -1,0 +1,140 @@
+package com.alpha10.webserver.infrastructure.engine
+
+import java.io.File
+
+object NginxConfigGenerator {
+
+    fun generateMimeTypes(): String = """
+        types {
+            text/html                             html htm shtml;
+            text/css                              css;
+            text/xml                              xml;
+            image/gif                             gif;
+            image/jpeg                            jpeg jpg;
+            application/javascript                js mjs;
+            application/json                      json;
+            text/plain                            txt md log;
+            image/png                             png;
+            image/svg+xml                         svg svgz;
+            image/webp                            webp;
+            image/x-icon                          ico;
+            font/woff                             woff;
+            font/woff2                            woff2;
+            application/wasm                      wasm;
+            application/zip                       zip;
+            application/pdf                       pdf;
+        }
+    """.trimIndent() + "\n"
+
+    fun generateDefaultIndexHtml(): String = """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <title>A10 Web Server</title>
+            <style>
+                body {
+                    margin: 0;
+                    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                    background: #0f172a;
+                    color: #f8fafc;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    min-height: 100vh;
+                    padding: 24px;
+                    box-sizing: border-box;
+                }
+                .card {
+                    max-width: 540px;
+                    width: 100%;
+                    background: #1e293b;
+                    border: 1px solid #334155;
+                    border-radius: 12px;
+                    padding: 28px;
+                }
+                .badge {
+                    display: inline-block;
+                    padding: 4px 10px;
+                    border-radius: 6px;
+                    background: rgba(37, 99, 235, 0.2);
+                    color: #60a5fa;
+                    font-size: 12px;
+                    font-weight: 600;
+                    margin-bottom: 12px;
+                }
+                h1 { margin: 0 0 8px 0; font-size: 24px; }
+                p { color: #cbd5e1; line-height: 1.6; margin: 0 0 14px 0; }
+                code {
+                    background: #0f172a;
+                    padding: 2px 6px;
+                    border-radius: 4px;
+                    color: #93c5fd;
+                }
+                .footer { font-size: 12px; color: #94a3b8; margin-top: 20px; border-top: 1px solid #334155; padding-top: 12px; }
+            </style>
+        </head>
+        <body>
+            <div class="card">
+                <div class="badge">NGINX LOCAL RUNTIME ONLINE</div>
+                <h1>A10 Web Server</h1>
+                <p>Your Android. Your Server. Nginx is serving this page directly from your device without requiring an Internet connection.</p>
+                <p>Document Root: <code>files/a10/websites/default/</code></p>
+                <div class="footer">Alpha 10 Dev Studio &bull; Offline-First Android Web Server</div>
+            </div>
+        </body>
+        </html>
+    """.trimIndent() + "\n"
+
+    fun generateNginxConf(
+        listenHost: String,
+        port: Int,
+        documentRoot: File,
+        mimeTypesFile: File,
+        pidFile: File,
+        accessLogFile: File,
+        errorLogFile: File,
+        tempRoot: File
+    ): String {
+        return """
+            worker_processes  1;
+            daemon            off;
+            pid               ${pidFile.absolutePath};
+            error_log         ${errorLogFile.absolutePath} info;
+
+            events {
+                worker_connections  1024;
+            }
+
+            http {
+                include       ${mimeTypesFile.absolutePath};
+                default_type  application/octet-stream;
+
+                sendfile        on;
+                keepalive_timeout  65;
+                server_tokens   off;
+
+                access_log  ${accessLogFile.absolutePath};
+
+                client_body_temp_path  ${File(tempRoot, "client_body").absolutePath};
+                proxy_temp_path        ${File(tempRoot, "proxy").absolutePath};
+                fastcgi_temp_path      ${File(tempRoot, "fastcgi").absolutePath};
+                uwsgi_temp_path        ${File(tempRoot, "uwsgi").absolutePath};
+                scgi_temp_path         ${File(tempRoot, "scgi").absolutePath};
+
+                server {
+                    listen       $listenHost:$port;
+                    server_name  localhost;
+
+                    root   ${documentRoot.absolutePath};
+                    index  index.html index.htm;
+
+                    location / {
+                        try_files ${'$'}uri ${'$'}uri/ =404;
+                    }
+                }
+            }
+        """.trimIndent() + "\n"
+    }
+}
