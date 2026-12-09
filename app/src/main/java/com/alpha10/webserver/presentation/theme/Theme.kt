@@ -10,26 +10,31 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+val A10BgDeep = Color(0xFF090E1A)
+val A10NavContainer = Color(0xFF121A2C)
+val A10NavActivePill = Color(0xFFE2E8F0)
 val A10PrimaryBlue = Color(0xFF2563EB)
-val A10SecondarySlate = Color(0xFF0F172A)
-val A10SurfaceSlate = Color(0xFF1E293B)
-val A10SurfaceBorder = Color(0xFF334155)
+val A10AccentBlue = Color(0xFF3B82F6)
+val A10SecondarySlate = A10BgDeep
+val A10SurfaceSlate = Color(0xFF131C30)
+val A10SurfaceElevated = Color(0xFF18243D)
+val A10SurfaceBorder = Color(0xFF22304D)
 val A10TextPrimary = Color(0xFFF8FAFC)
 val A10TextSecondary = Color(0xFF94A3B8)
-val A10SuccessGreen = Color(0xFF22C55E)
+val A10SuccessGreen = Color(0xFF10B981)
 val A10WarningAmber = Color(0xFFF59E0B)
-val A10ErrorRed = Color(0xFFEF4444)
+val A10ErrorRed = Color(0xFFF43F5E)
 
 private val A10DarkColorScheme = darkColorScheme(
     primary = A10PrimaryBlue,
     onPrimary = Color.White,
-    secondary = Color(0xFF3B82F6),
+    secondary = A10AccentBlue,
     onSecondary = Color.White,
-    background = A10SecondarySlate,
+    background = A10BgDeep,
     onBackground = A10TextPrimary,
     surface = A10SurfaceSlate,
     onSurface = A10TextPrimary,
-    surfaceVariant = Color(0xFF172033),
+    surfaceVariant = A10SurfaceElevated,
     onSurfaceVariant = A10TextSecondary,
     outline = A10SurfaceBorder,
     error = A10ErrorRed,
@@ -38,9 +43,14 @@ private val A10DarkColorScheme = darkColorScheme(
 
 private val A10Typography = Typography(
     headlineSmall = TextStyle(
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 30.sp
+    ),
+    titleLarge = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp
     ),
     titleMedium = TextStyle(
         fontWeight = FontWeight.SemiBold,

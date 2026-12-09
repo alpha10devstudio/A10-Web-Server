@@ -25,6 +25,7 @@ class NginxEngine(
     private val mutex = Mutex()
     private var currentPort: Int = 8080
     private var currentBindHost: String = "127.0.0.1"
+    private var activeWebsiteFolder: String = "default"
     private var currentVersion: String? = null
     private var currentPid: Int? = null
     private var lastError: String? = null
@@ -55,6 +56,26 @@ class NginxEngine(
         if (confFile.exists()) {
             writeDefaultConfigs(overwriteConf = true)
         }
+    }
+
+    fun getActiveWebsiteFolder(): String = activeWebsiteFolder
+
+    fun configureDocumentRoot(folderName: String): Result<Unit> = runCatching {
+        val cleanName = folderName.trim()
+        require(cleanName.isNotEmpty() && !cleanName.contains("..") && !cleanName.contains('/')) {
+            "Invalid site folder name"
+        }
+        val targetDir = File(storageManager.websitesDir, cleanName)
+        val canonicalBase = storageManager.websitesDir.canonicalPath
+        val canonicalTarget = targetDir.canonicalPath
+        require(canonicalTarget.startsWith("$canonicalBase${File.separator}")) {
+            "Site directory must reside inside websites root"
+        }
+        require(targetDir.exists() && targetDir.isDirectory) {
+            "Site folder '$cleanName' does not exist"
+        }
+        activeWebsiteFolder = cleanName
+        writeDefaultConfigs(overwriteConf = true)
     }
 
     override suspend fun install(): Result<Unit> = mutex.withLock {
@@ -269,11 +290,14 @@ class NginxEngine(
             defaultIndex.writeText(NginxConfigGenerator.generateDefaultIndexHtml())
         }
         if (overwriteConf || !confFile.exists()) {
+            val activeDocRoot = File(storageManager.websitesDir, activeWebsiteFolder).let { candidate ->
+                if (candidate.exists() && candidate.isDirectory) candidate else storageManager.defaultWebsiteDir
+            }
             confFile.writeText(
                 NginxConfigGenerator.generateNginxConf(
                     listenHost = currentBindHost,
                     port = currentPort,
-                    documentRoot = storageManager.defaultWebsiteDir,
+                    documentRoot = activeDocRoot,
                     mimeTypesFile = mimeFile,
                     pidFile = pidFile,
                     accessLogFile = accessLogFile,

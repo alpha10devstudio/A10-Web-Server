@@ -87,6 +87,49 @@ object NginxConfigGenerator {
         </html>
     """.trimIndent() + "\n"
 
+    fun generateProjectIndexHtml(projectName: String, folderName: String): String = """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <title>$projectName — A10 Web Server</title>
+            <style>
+                body {
+                    margin: 0;
+                    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                    background: #090e1a;
+                    color: #f8fafc;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    min-height: 100vh;
+                    padding: 24px;
+                    box-sizing: border-box;
+                }
+                .card {
+                    max-width: 540px;
+                    width: 100%;
+                    background: #131c30;
+                    border: 1px solid #22304d;
+                    border-radius: 14px;
+                    padding: 28px;
+                }
+                h1 { margin: 0 0 10px 0; font-size: 22px; }
+                p { color: #cbd5e1; line-height: 1.6; }
+                code { background: #090e1a; padding: 2px 6px; border-radius: 4px; color: #60a5fa; }
+            </style>
+        </head>
+        <body>
+            <div class="card">
+                <h1>$projectName</h1>
+                <p>Served locally by Nginx on A10 Web Server (offline-first).</p>
+                <p>Document Root: <code>files/a10/websites/$folderName/</code></p>
+            </div>
+        </body>
+        </html>
+    """.trimIndent() + "\n"
+
     fun generateNginxConf(
         listenHost: String,
         port: Int,

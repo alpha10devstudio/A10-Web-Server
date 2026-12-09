@@ -5,8 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.alpha10.webserver.application.manager.ServerCoreManager
+import com.alpha10.webserver.domain.model.DeviceMetrics
 import com.alpha10.webserver.domain.model.EngineStatus
 import com.alpha10.webserver.domain.model.EngineType
+import com.alpha10.webserver.domain.model.LocalWebsite
 import com.alpha10.webserver.domain.model.LogEntry
 import com.alpha10.webserver.infrastructure.nativebridge.NativeProcessSupervisor
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +32,9 @@ class DashboardViewModel(
     val allowLanAccess: StateFlow<Boolean> = coreManager.allowLanAccess
     val lanAddresses: StateFlow<List<String>> = coreManager.lanAddresses
     val logs: StateFlow<List<LogEntry>> = coreManager.logger.logs
+    val websites: StateFlow<List<LocalWebsite>> = coreManager.websites
+    val activeWebsiteFolder: StateFlow<String> = coreManager.activeWebsiteFolder
+    val deviceMetrics: StateFlow<DeviceMetrics> = coreManager.deviceMetrics
 
     private val _uiState = MutableStateFlow(DashboardUiState())
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -70,6 +75,14 @@ class DashboardViewModel(
 
     fun updateNginxEndpoint(port: Int, allowLan: Boolean) = launchAction("Updated Nginx network settings") {
         coreManager.updateNginxNetworkConfig(port, allowLan)
+    }
+
+    fun createWebsite(name: String) = launchAction("Created local website project") {
+        coreManager.createWebsite(name)
+    }
+
+    fun activateWebsite(folderName: String) = launchAction("Active document root set to $folderName") {
+        coreManager.activateWebsite(folderName)
     }
 
     fun importRuntimeZip(streamOpener: (Uri) -> InputStream?, uri: Uri) {
