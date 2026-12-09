@@ -152,15 +152,15 @@ ngx_endian=little
 # 3. Patch auto/feature to compile-check instead of running target ELF on build host
 feat_path = Path("auto/feature")
 feat_src = feat_path.read_text()
-feat_src = feat_src.replace(
-    '    if [ -x $NGX_AUTOTEST ]; then\n        case "$ngx_feature_run" in',
-    '    if [ -x $NGX_AUTOTEST ]; then\n        case "compile_only" in\n            compile_only)\n                echo " found"\n                ngx_found=yes\n                if test -n "$ngx_feature_name"; then\n                    have=$ngx_have_feature . auto/have\n                fi\n            ;;\n        esac\n        if false; then\n        case "$ngx_feature_run" in'
-)
-feat_src = feat_src.replace(
-    '        esac\n    else\n        echo " not found"',
-    '        esac\n        fi\n    else\n        echo " not found"'
-)
-feat_path.write_text(feat_src)
+
+target_exec = "if /bin/sh -c $NGX_AUTOTEST >> $NGX_AUTOCONF_ERR 2>&1; then"
+if target_exec not in feat_src:
+    raise RuntimeError(f"Unexpected auto/feature format: '{target_exec}' not found")
+
+feat_src_new = feat_src.replace(target_exec, "if true; then")
+feat_src_new = feat_src_new.replace("`$NGX_AUTOTEST`", "135")
+
+feat_path.write_text(feat_src_new)
 PYEOF
 
 # Disable features unavailable on Android Bionic API 26 (glob, crypt, crypt_r, sys_nerr)
@@ -169,6 +169,7 @@ from pathlib import Path
 unix_path = Path("auto/unix")
 unix_src = unix_path.read_text()
 unix_src = unix_src.replace('ngx_feature="sys_nerr"', 'ngx_feature="sys_nerr_disabled_for_android"')
+unix_src = unix_src.replace('ngx_feature="_sys_nerr"', 'ngx_feature="_sys_nerr_disabled_for_android"')
 unix_src = unix_src.replace('ngx_feature="glob()"', 'ngx_feature="glob_disabled_api26"')
 unix_src = unix_src.replace('ngx_feature="crypt_r()"', 'ngx_feature="crypt_r_disabled_android"')
 unix_src = unix_src.replace('ngx_feature="crypt()"', 'ngx_feature="crypt_disabled_android"')
@@ -176,10 +177,10 @@ unix_path.write_text(unix_src)
 PYEOF
 
 # Provide PCRE2, OpenSSL & zlib via staged include/lib flags directly
-CC_OPT="-fPIC -fPIE -O2 -D__ANDROID_API__=${ANDROID_API} -DNGX_SYS_NERR=135 -I${STAGE_DIR}/include"
+CC_OPT="-fPIC -fPIE -O2 -D__ANDROID_API__=${ANDROID_API} -DNGX_SYS_NERR=135 -Wno-deprecated-declarations -Wno-unused-parameter -I${STAGE_DIR}/include"
 LD_OPT="-pie -L${STAGE_DIR}/lib"
 
-./configure \
+if ! ./configure \
   --prefix="runtime/nginx" \
   --conf-path="conf/nginx.conf" \
   --pid-path="temp/nginx.pid" \
@@ -198,7 +199,11 @@ LD_OPT="-pie -L${STAGE_DIR}/lib"
   --with-http_realip_module \
   --with-http_stub_status_module \
   --with-threads \
-  --with-pcre
+  --with-pcre; then
+  echo "=== objs/autoconf.err ===" >&2
+  cat objs/autoconf.err >&2 || true
+  exit 1
+fi
 
 # Force static linking for PCRE2, OpenSSL, and zlib to keep binary self-contained
 sed -i "s|-lpcre2-8|${STAGE_DIR}/lib/libpcre2-8.a|g" objs/Makefile || true
