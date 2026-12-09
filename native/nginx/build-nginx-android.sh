@@ -41,13 +41,24 @@ NPROC="$(nproc 2>/dev/null || echo 4)"
 fetch_tarball() {
   local url="$1"
   local file="$2"
+  local fallback_url="${3:-}"
   if [[ ! -f "${SRC_DIR}/${file}" ]]; then
     echo "Downloading ${file}..."
-    curl -fsSL --retry 3 -o "${SRC_DIR}/${file}" "${url}"
+    if ! curl -fsSL --retry 3 -o "${SRC_DIR}/${file}" "${url}"; then
+      if [[ -n "${fallback_url}" ]]; then
+        echo "Primary URL failed, trying fallback for ${file}..."
+        curl -fsSL --retry 3 -o "${SRC_DIR}/${file}" "${fallback_url}"
+      else
+        return 1
+      fi
+    fi
   fi
 }
 
-fetch_tarball "https://zlib.net/zlib-${ZLIB_VERSION}.tar.gz" "zlib-${ZLIB_VERSION}.tar.gz"
+fetch_tarball \
+  "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz" \
+  "zlib-${ZLIB_VERSION}.tar.gz" \
+  "https://zlib.net/fossils/zlib-${ZLIB_VERSION}.tar.gz"
 fetch_tarball "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VERSION}/pcre2-${PCRE2_VERSION}.tar.gz" "pcre2-${PCRE2_VERSION}.tar.gz"
 fetch_tarball "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" "openssl-${OPENSSL_VERSION}.tar.gz"
 fetch_tarball "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz" "nginx-${NGINX_VERSION}.tar.gz"
