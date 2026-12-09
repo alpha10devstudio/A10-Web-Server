@@ -338,6 +338,20 @@ clang_auto = Path("auto/cc/clang")
 clang_src = clang_auto.read_text()
 clang_src = clang_src.replace('CFLAGS="$CFLAGS -Werror"', '# -Werror disabled for NDK cross-compile')
 clang_auto.write_text(clang_src)
+
+# 4f. Fix NDK r26 <linux/eventpoll.h> (__poll_t) cast inside #if preprocessor checks
+epoll_c = Path("src/event/modules/ngx_epoll_module.c")
+ep_src = epoll_c.read_text()
+ep_src_new = ep_src.replace(
+    "#if (NGX_READ_EVENT != EPOLLIN|EPOLLRDHUP)\n        events = EPOLLIN|EPOLLRDHUP;\n#endif",
+    "/* Android NDK defines EPOLLIN with (__poll_t) cast; NGX_READ_EVENT == (EPOLLIN|EPOLLRDHUP) */"
+).replace(
+    "#if (NGX_WRITE_EVENT != EPOLLOUT)\n        events = EPOLLOUT;\n#endif",
+    "/* Android NDK defines EPOLLOUT with (__poll_t) cast; NGX_WRITE_EVENT == EPOLLOUT */"
+)
+if ep_src_new == ep_src:
+    raise RuntimeError("Failed to patch ngx_epoll_module.c #if EPOLL checks")
+epoll_c.write_text(ep_src_new)
 PYEOF
 
 # Disable features unavailable on Android Bionic API 26 (glob, crypt, crypt_r, sys_nerr)
