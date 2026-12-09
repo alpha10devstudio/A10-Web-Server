@@ -166,6 +166,173 @@ feat_src_new = feat_src_new.replace("`$NGX_AUTOTEST`", "135")
 feat_path.write_text(feat_src_new)
 PYEOF
 
+# 4. Patch Linux/Unix Bionic incompatibilities (no crypt.h, no libcrypt, no API <28 glob)
+python3 - <<'PYEOF'
+from pathlib import Path
+import re
+
+# 4a. Remove <crypt.h> and use <fnmatch.h> instead of <glob.h> in ngx_linux_config.h
+linux_cfg = Path("src/os/unix/ngx_linux_config.h")
+cfg_src = linux_cfg.read_text()
+cfg_src = cfg_src.replace("#include <crypt.h>", "/* crypt.h unavailable on Android Bionic */")
+cfg_src = cfg_src.replace("#include <glob.h>", "#include <fnmatch.h>")
+linux_cfg.write_text(cfg_src)
+
+# 4b. Replace ngx_libc_crypt in ngx_user.c (Nginx internal $apr1$/{SHA}/{SSHA}/{PLAIN} still work)
+user_c = Path("src/os/unix/ngx_user.c")
+user_c.write_text("""
+#include <ngx_config.h>
+#include <ngx_core.h>
+
+#if (NGX_CRYPT)
+ngx_int_t
+ngx_libc_crypt(ngx_pool_t *pool, u_char *key, u_char *salt, u_char **encrypted)
+{
+    ngx_log_error(NGX_LOG_CRIT, pool->log, 0,
+                  "system crypt() is unavailable on Android Bionic; use $apr1$, {SHA}, {SSHA}, or {PLAIN}");
+    return NGX_ERROR;
+}
+#endif
+""")
+
+# 4c. Replace glob_t in ngx_files.h with Bionic API 26 compatible struct
+files_h = Path("src/os/unix/ngx_files.h")
+fh_src = files_h.read_text()
+fh_src_new = re.sub(
+    r"typedef struct \{\s*size_t\s+n;\s*glob_t\s+pglob;[^}]+\} ngx_glob_t;",
+    """typedef struct {
+    size_t                       n;
+    char                       **paths;
+    size_t                       count;
+    u_char                      *pattern;
+    ngx_log_t                   *log;
+    ngx_uint_t                   test;
+} ngx_glob_t;""",
+    fh_src,
+    flags=re.S
+)
+if fh_src_new == fh_src:
+    raise RuntimeError("Failed to patch ngx_glob_t in ngx_files.h")
+files_h.write_text(fh_src_new)
+
+# 4d. Replace glob()/globfree() in ngx_files.c with opendir/readdir/fnmatch (API 21+)
+files_c = Path("src/os/unix/ngx_files.c")
+fc_src = files_c.read_text()
+glob_impl = """ngx_int_t
+ngx_open_glob(ngx_glob_t *gl)
+{
+    const char *pat = (const char *) gl->pattern;
+    const char *slash = strrchr(pat, '/');
+    char *dir_path = NULL;
+    const char *file_pat = pat;
+
+    gl->n = 0;
+    gl->count = 0;
+    gl->paths = NULL;
+
+    if (slash != NULL) {
+        size_t dir_len = (size_t) (slash - pat);
+        if (dir_len == 0) {
+            dir_path = strdup("/");
+        } else {
+            dir_path = (char *) malloc(dir_len + 1);
+            if (!dir_path) return NGX_ERROR;
+            memcpy(dir_path, pat, dir_len);
+            dir_path[dir_len] = '\\0';
+        }
+        file_pat = slash + 1;
+    } else {
+        dir_path = strdup(".");
+        if (!dir_path) return NGX_ERROR;
+    }
+
+    DIR *d = opendir(dir_path);
+    if (!d) {
+        free(dir_path);
+        return gl->test ? NGX_OK : NGX_ERROR;
+    }
+
+    size_t cap = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+        if (fnmatch(file_pat, ent->d_name, FNM_PERIOD) == 0) {
+            size_t plen = strlen(dir_path) + 1 + strlen(ent->d_name) + 1;
+            char *full = (char *) malloc(plen);
+            if (!full) {
+                closedir(d);
+                free(dir_path);
+                return NGX_ERROR;
+            }
+            if (strcmp(dir_path, "/") == 0) {
+                snprintf(full, plen, "/%s", ent->d_name);
+            } else {
+                snprintf(full, plen, "%s/%s", dir_path, ent->d_name);
+            }
+            if (gl->count == cap) {
+                size_t new_cap = cap == 0 ? 8 : cap * 2;
+                char **tmp = (char **) realloc(gl->paths, new_cap * sizeof(char *));
+                if (!tmp) {
+                    free(full);
+                    closedir(d);
+                    free(dir_path);
+                    return NGX_ERROR;
+                }
+                gl->paths = tmp;
+                cap = new_cap;
+            }
+            gl->paths[gl->count++] = full;
+        }
+    }
+
+    closedir(d);
+    free(dir_path);
+    return NGX_OK;
+}
+
+
+ngx_int_t
+ngx_read_glob(ngx_glob_t *gl, ngx_str_t *name)
+{
+    if (gl->n < gl->count) {
+        name->len = (size_t) ngx_strlen(gl->paths[gl->n]);
+        name->data = (u_char *) gl->paths[gl->n];
+        gl->n++;
+        return NGX_OK;
+    }
+
+    return NGX_DONE;
+}
+
+
+void
+ngx_close_glob(ngx_glob_t *gl)
+{
+    size_t i;
+    if (gl->paths) {
+        for (i = 0; i < gl->count; i++) {
+            free(gl->paths[i]);
+        }
+        free(gl->paths);
+        gl->paths = NULL;
+    }
+    gl->count = 0;
+    gl->n = 0;
+}"""
+
+fc_src_new = re.sub(
+    r"ngx_int_t\s+ngx_open_glob\(ngx_glob_t \*gl\).*?void\s+ngx_close_glob\(ngx_glob_t \*gl\)\s*\{[^}]*\}",
+    glob_impl,
+    fc_src,
+    flags=re.S
+)
+if fc_src_new == fc_src:
+    raise RuntimeError("Failed to patch ngx_open_glob in ngx_files.c")
+files_c.write_text(fc_src_new)
+PYEOF
+
 # Disable features unavailable on Android Bionic API 26 (glob, crypt, crypt_r, sys_nerr)
 # and remove -lpthread because pthread is built into Android Bionic libc
 python3 - <<'PYEOF'
