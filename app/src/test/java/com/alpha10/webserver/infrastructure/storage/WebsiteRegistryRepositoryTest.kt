@@ -21,11 +21,13 @@ class WebsiteRegistryRepositoryTest {
                 id = "my-portfolio",
                 name = "My Portfolio",
                 folderName = "my-portfolio",
+                domainName = "portfolio.local",
                 safTreeUri = "content://com.android.externalstorage.documents/tree/primary%3AProjects%2Fportfolio",
                 safDisplayPath = "Internal Storage/Projects/portfolio",
                 port = 8080,
-                engine = EngineType.NGINX,
+                engine = EngineType.APACHE,
                 phpEnabled = true,
+                httpsEnabled = true,
                 lastSyncedAt = 1796820000000L
             )
         )
@@ -35,11 +37,15 @@ class WebsiteRegistryRepositoryTest {
 
         assertEquals(2, parsed.size)
         assertNull(parsed[0].safTreeUri)
+        assertEquals("localhost", parsed[0].domainName)
         assertEquals(false, parsed[0].phpEnabled)
+        assertEquals(false, parsed[0].httpsEnabled)
         assertEquals("My Portfolio", parsed[1].name)
+        assertEquals("portfolio.local", parsed[1].domainName)
         assertEquals("Internal Storage/Projects/portfolio", parsed[1].safDisplayPath)
         assertEquals(1796820000000L, parsed[1].lastSyncedAt)
-        assertEquals(EngineType.NGINX, parsed[1].engine)
+        assertEquals(EngineType.APACHE, parsed[1].engine)
         assertEquals(true, parsed[1].phpEnabled)
+        assertEquals(true, parsed[1].httpsEnabled)
     }
 }

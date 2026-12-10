@@ -41,13 +41,18 @@ class A10ServerForegroundService : Service() {
 
         val coreManager = (application as A10Application).appContainer.serverCoreManager
         val statuses = coreManager.engineStatuses.value
+        val activeEngine = coreManager.activeWebEngine.value
+        val runningWebEngine = listOf(
+            com.alpha10.webserver.domain.model.EngineType.NGINX,
+            com.alpha10.webserver.domain.model.EngineType.APACHE
+        ).firstOrNull { statuses[it]?.state == EngineState.RUNNING }
         val runningCount = statuses.values.count { it.state == EngineState.RUNNING }
         val port = coreManager.nginxPort.value
         val notification = buildNotification(
-            contentText = if (runningCount > 0) {
-                "Nginx running on http://127.0.0.1:$port"
-            } else {
-                "A10 Server Supervisor active"
+            contentText = when {
+                runningWebEngine != null -> "${runningWebEngine.displayName} running on http://127.0.0.1:$port"
+                runningCount > 0 -> "${activeEngine.displayName} services active ($runningCount running)"
+                else -> "A10 Server Supervisor active"
             }
         )
 

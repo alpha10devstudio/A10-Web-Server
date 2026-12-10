@@ -35,6 +35,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -54,6 +56,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alpha10.webserver.domain.model.ApacheConfigSettings
 import com.alpha10.webserver.domain.model.DeviceMetrics
 import com.alpha10.webserver.domain.model.EngineState
 import com.alpha10.webserver.domain.model.EngineStatus
@@ -75,6 +78,9 @@ import java.util.Locale
 @Composable
 fun DashboardScreen(
     statuses: Map<EngineType, EngineStatus>,
+    activeWebEngine: EngineType,
+    apacheSettings: ApacheConfigSettings,
+    apacheSslReady: Boolean,
     uiState: DashboardUiState,
     nginxPort: Int,
     allowLan: Boolean,
@@ -82,20 +88,22 @@ fun DashboardScreen(
     websiteCount: Int,
     activeWebsiteFolder: String,
     deviceMetrics: DeviceMetrics,
-    onStartNginx: () -> Unit,
-    onStopNginx: () -> Unit,
-    onRestartNginx: () -> Unit,
+    onSelectWebEngine: (EngineType) -> Unit,
+    onStartActiveWebServer: () -> Unit,
+    onStopActiveWebServer: () -> Unit,
+    onRestartActiveWebServer: () -> Unit,
     onStartPhpFpm: () -> Unit,
     onStopPhpFpm: () -> Unit,
     onStartAllServices: () -> Unit,
     onStopAllServices: () -> Unit,
-    onValidateNginx: () -> Unit,
-    onVerifyNginx: () -> Unit,
+    onValidateActiveWebServer: () -> Unit,
+    onVerifyActiveWebServer: () -> Unit,
     onVerifyPhp: () -> Unit,
     onImportOfflinePackage: () -> Unit,
     onOpenSites: () -> Unit,
     onOpenActiveSiteFiles: () -> Unit,
     onOpenActiveSiteConfig: () -> Unit,
+    onOpenApacheSettings: () -> Unit,
     onOpenDatabase: () -> Unit,
     onOpenConsole: () -> Unit,
     onNotify: (String, Boolean) -> Unit,
@@ -108,6 +116,11 @@ fun DashboardScreen(
         type = EngineType.NGINX,
         state = EngineState.NOT_INSTALLED
     )
+    val apacheStatus = statuses[EngineType.APACHE] ?: EngineStatus(
+        type = EngineType.APACHE,
+        state = EngineState.NOT_INSTALLED
+    )
+    val activeWebStatus = if (activeWebEngine == EngineType.APACHE) apacheStatus else nginxStatus
     val phpFpmStatus = statuses[EngineType.PHP_FPM] ?: EngineStatus(
         type = EngineType.PHP_FPM,
         state = EngineState.NOT_INSTALLED
@@ -117,11 +130,15 @@ fun DashboardScreen(
         state = EngineState.NOT_INSTALLED
     )
 
-    val isRunning = nginxStatus.state == EngineState.RUNNING
+    val isApacheSelected = activeWebEngine == EngineType.APACHE
+    val isRunning = activeWebStatus.state == EngineState.RUNNING
     val isFpmRunning = phpFpmStatus.state == EngineState.RUNNING
     val localIpDisplay = "127.0.0.1:$nginxPort"
     val localIpUrl = "http://127.0.0.1:$nginxPort"
     val localhostUrl = "http://localhost:$nginxPort"
+    val httpsUrl = if (isApacheSelected && apacheSettings.httpsEnabled && apacheSslReady) {
+        "https://127.0.0.1:${apacheSettings.httpsPort}"
+    } else null
     val lanUrl = if (allowLan && lanAddresses.isNotEmpty()) {
         "http://${lanAddresses.first()}:$nginxPort"
     } else null
@@ -183,23 +200,68 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Web Server",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = A10TextPrimary
                             )
+                            val engineLabel = if (isApacheSelected) "Apache HTTP Server" else "Nginx"
                             Text(
-                                text = nginxStatus.version?.let { "Nginx $it (${deviceMetrics.abiText})" }
-                                    ?: "Nginx (${deviceMetrics.abiText})",
+                                text = activeWebStatus.version?.let { "$engineLabel $it (${deviceMetrics.abiText})" }
+                                    ?: "$engineLabel (${deviceMetrics.abiText})",
                                 fontSize = 12.sp,
                                 color = A10TextSecondary
                             )
                         }
-                        EngineStatusPill(state = nginxStatus.state)
+                        EngineStatusPill(state = activeWebStatus.state)
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Mutual-exclusion HTTP engine selector (Nginx Only vs Apache Only)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(
+                            EngineType.NGINX to "Nginx Only",
+                            EngineType.APACHE to "Apache Only"
+                        ).forEach { (engine, label) ->
+                            val selected = activeWebEngine == engine
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    if (!uiState.isBusy && !selected) {
+                                        onSelectWebEngine(engine)
+                                    }
+                                },
+                                enabled = !uiState.isBusy,
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = A10PrimaryBlue,
+                                    selectedLabelColor = Color.White,
+                                    containerColor = A10SurfaceElevated,
+                                    labelColor = A10TextSecondary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = A10SurfaceBorder
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     // Clickable 127.0.0.1:port address
                     Row(
@@ -222,9 +284,9 @@ fun DashboardScreen(
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isRunning) {
-                                    "Tap address to open in browser"
+                                    "Serving via ${if (isApacheSelected) "Apache" else "Nginx"} \u2022 Tap to open"
                                 } else {
-                                    "Start server to launch browser links"
+                                    "Start ${if (isApacheSelected) "Apache" else "Nginx"} to launch browser links"
                                 },
                                 fontSize = 12.sp,
                                 color = if (isRunning) Color(0xFF93C5FD) else A10TextSecondary
@@ -249,7 +311,7 @@ fun DashboardScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Clickable localhost:<port> & LAN IP:<port> chips/rows
+                    // Clickable localhost:<port>, HTTPS:<port> & LAN IP:<port> chips/rows
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         ClickableEndpointChipRow(
                             prefix = "localhost",
@@ -261,6 +323,18 @@ fun DashboardScreen(
                                 onNotify("Copied $localhostUrl", false)
                             }
                         )
+                        if (httpsUrl != null) {
+                            ClickableEndpointChipRow(
+                                prefix = "HTTPS",
+                                url = httpsUrl,
+                                enabled = isRunning,
+                                onOpen = { runCatching { uriHandler.openUri(httpsUrl) } },
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(httpsUrl))
+                                    onNotify("Copied $httpsUrl", false)
+                                }
+                            )
+                        }
                         if (lanUrl != null) {
                             ClickableEndpointChipRow(
                                 prefix = "LAN",
@@ -285,7 +359,7 @@ fun DashboardScreen(
                         }
                     }
 
-                    nginxStatus.errorMessage?.let { err ->
+                    activeWebStatus.errorMessage?.let { err ->
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = err,
@@ -300,9 +374,9 @@ fun DashboardScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        val canStart = nginxStatus.isSupportedInCurrentBuild && !isRunning && !uiState.isBusy
+                        val canStart = activeWebStatus.isSupportedInCurrentBuild && !isRunning && !uiState.isBusy
                         Button(
-                            onClick = if (isRunning) onStopNginx else onStartNginx,
+                            onClick = if (isRunning) onStopActiveWebServer else onStartActiveWebServer,
                             enabled = if (isRunning) !uiState.isBusy else canStart,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -327,8 +401,8 @@ fun DashboardScreen(
                         }
 
                         Button(
-                            onClick = onRestartNginx,
-                            enabled = nginxStatus.isSupportedInCurrentBuild && isRunning && !uiState.isBusy,
+                            onClick = onRestartActiveWebServer,
+                            enabled = activeWebStatus.isSupportedInCurrentBuild && isRunning && !uiState.isBusy,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = A10SurfaceElevated,
@@ -357,7 +431,7 @@ fun DashboardScreen(
                     ) {
                         OutlinedButton(
                             onClick = if (isRunning || isFpmRunning) onStopAllServices else onStartAllServices,
-                            enabled = nginxStatus.isSupportedInCurrentBuild && !uiState.isBusy,
+                            enabled = activeWebStatus.isSupportedInCurrentBuild && !uiState.isBusy,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, A10SurfaceBorder)
                         ) {
@@ -373,20 +447,29 @@ fun DashboardScreen(
                             Text("Open Config", fontSize = 12.sp)
                         }
                         OutlinedButton(
-                            onClick = onValidateNginx,
-                            enabled = nginxStatus.isSupportedInCurrentBuild && !uiState.isBusy,
+                            onClick = onValidateActiveWebServer,
+                            enabled = activeWebStatus.isSupportedInCurrentBuild && !uiState.isBusy,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, A10SurfaceBorder)
                         ) {
-                            Text("Test (nginx -t)", fontSize = 12.sp)
+                            Text(if (isApacheSelected) "Test (httpd -t)" else "Test (nginx -t)", fontSize = 12.sp)
                         }
                         OutlinedButton(
-                            onClick = onVerifyNginx,
+                            onClick = onVerifyActiveWebServer,
                             enabled = !uiState.isBusy,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, A10SurfaceBorder)
                         ) {
                             Text("Verify Runtime", fontSize = 12.sp)
+                        }
+                        if (isApacheSelected) {
+                            OutlinedButton(
+                                onClick = onOpenApacheSettings,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, A10SurfaceBorder)
+                            ) {
+                                Text("Apache & SSL", fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -585,18 +668,32 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = A10TextPrimary
                     )
-                    ServiceRow("Nginx HTTP Server", "Port $nginxPort", nginxStatus.state)
+                    ServiceRow(
+                        name = if (activeWebEngine == EngineType.NGINX) "Nginx HTTP Server (Active)" else "Nginx HTTP Server",
+                        meta = nginxStatus.version?.let { "v$it \u2022 Port $nginxPort" } ?: "Port $nginxPort",
+                        state = nginxStatus.state
+                    )
+                    ServiceRow(
+                        name = if (activeWebEngine == EngineType.APACHE) "Apache HTTP Server (Active)" else "Apache HTTP Server",
+                        meta = buildString {
+                            append(apacheStatus.version?.let { "v$it \u2022 " } ?: "")
+                            append("Port $nginxPort")
+                            if (apacheSettings.httpsEnabled && apacheSslReady) {
+                                append(" / HTTPS ${apacheSettings.httpsPort}")
+                            }
+                        },
+                        state = apacheStatus.state
+                    )
                     ServiceRow(
                         "PHP-FPM (FastCGI)",
-                        phpFpmStatus.version?.let { "PHP $it • ${phpFpmStatus.bindAddress ?: "unix socket"}" } ?: "Unix Domain Socket",
+                        phpFpmStatus.version?.let { "PHP $it \u2022 ${phpFpmStatus.bindAddress ?: "unix socket"}" } ?: "Unix Domain Socket",
                         phpFpmStatus.state
                     )
                     ServiceRow(
                         "PHP CLI",
-                        phpCliStatus.version?.let { "PHP $it • Console & Scripts" } ?: "PHP 8.3 CLI",
+                        phpCliStatus.version?.let { "PHP $it \u2022 Console & Scripts" } ?: "PHP 8.3 CLI",
                         phpCliStatus.state
                     )
-                    ServiceRow("Apache HTTP Server", "Phase 03", EngineState.NOT_INSTALLED)
                     ServiceRow("MariaDB Server", "Port 3306 (Phase 04)", EngineState.NOT_INSTALLED)
                     ServiceRow("MySQL (Experimental)", "Port 3307 (Phase 05)", EngineState.NOT_INSTALLED)
                 }

@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alpha10.webserver.domain.model.EngineState
+import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalWebsite
 import com.alpha10.webserver.infrastructure.storage.SafProjectSyncManager
 import com.alpha10.webserver.presentation.components.A10FeedbackBanner
@@ -85,7 +86,8 @@ private enum class SiteFilter(val label: String) {
 @Composable
 fun SitesScreen(
     websites: List<LocalWebsite>,
-    nginxState: EngineState,
+    activeWebEngine: EngineType,
+    activeWebState: EngineState,
     nginxPort: Int,
     pendingSafUriForNewSite: Uri?,
     uiState: DashboardUiState,
@@ -95,7 +97,7 @@ fun SitesScreen(
     onActivateSite: (String) -> Unit,
     onSyncSafSite: (String) -> Unit,
     onOpenWebsiteDetails: (String, WebsiteDetailTab) -> Unit,
-    onValidateNginx: () -> Unit,
+    onValidateActiveWebServer: () -> Unit,
     onImportOfflinePackage: () -> Unit,
     onDismissBanner: () -> Unit
 ) {
@@ -106,13 +108,13 @@ fun SitesScreen(
     var newSiteName by remember { mutableStateOf("") }
     var newSitePhpEnabled by remember { mutableStateOf(true) }
 
-    val isNginxRunning = nginxState == EngineState.RUNNING
-    val runningCount = if (isNginxRunning) websites.count { it.isActiveRoot } else 0
+    val isWebServerRunning = activeWebState == EngineState.RUNNING
+    val runningCount = if (isWebServerRunning) websites.count { it.isActiveRoot } else 0
     val stoppedCount = (websites.size - runningCount).coerceAtLeast(0)
 
-    val filteredSites = remember(websites, searchQuery, selectedFilter, isNginxRunning) {
+    val filteredSites = remember(websites, searchQuery, selectedFilter, isWebServerRunning) {
         websites.filter { site ->
-            val siteRunning = isNginxRunning && site.isActiveRoot
+            val siteRunning = isWebServerRunning && site.isActiveRoot
             val matchesFilter = when (selectedFilter) {
                 SiteFilter.ALL -> true
                 SiteFilter.RUNNING -> siteRunning
@@ -259,9 +261,10 @@ fun SitesScreen(
             }
         } else {
             items(filteredSites, key = { it.id }) { site ->
-                val isSiteRunning = isNginxRunning && site.isActiveRoot
+                val isSiteRunning = isWebServerRunning && site.isActiveRoot
                 WebsiteItemCard(
                     site = site,
+                    activeWebEngine = activeWebEngine,
                     isSiteRunning = isSiteRunning,
                     nginxPort = nginxPort,
                     isBusy = uiState.isBusy,
@@ -304,7 +307,11 @@ fun SitesScreen(
             QuickToolRow(
                 icon = Icons.Outlined.Tune,
                 title = "Server Configuration",
-                subtitle = "Inspect or validate nginx.conf",
+                subtitle = if (activeWebEngine == EngineType.APACHE) {
+                    "Inspect httpd.conf & Apache VirtualHosts"
+                } else {
+                    "Inspect or validate nginx.conf"
+                },
                 onClick = { onOpenWebsiteDetails(activeSiteId, WebsiteDetailTab.CONFIG) }
             )
         }
@@ -313,7 +320,7 @@ fun SitesScreen(
             QuickToolRow(
                 icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                 title = "Website Logs",
-                subtitle = "View Nginx access and error logs",
+                subtitle = "View ${activeWebEngine.displayName} & PHP logs",
                 onClick = { onOpenWebsiteDetails(activeSiteId, WebsiteDetailTab.LOGS) }
             )
         }
@@ -321,9 +328,13 @@ fun SitesScreen(
         item {
             QuickToolRow(
                 icon = Icons.Outlined.Sync,
-                title = "Validate Nginx Config (nginx -t)",
-                subtitle = "Verify syntax or import offline ZIP bundle",
-                onClick = onValidateNginx
+                title = if (activeWebEngine == EngineType.APACHE) {
+                    "Validate Apache Config (httpd -t)"
+                } else {
+                    "Validate Nginx Config (nginx -t)"
+                },
+                subtitle = "Verify syntax before starting server",
+                onClick = onValidateActiveWebServer
             )
         }
 
@@ -407,7 +418,7 @@ fun SitesScreen(
                     }
 
                     Text(
-                        text = "Engine: Nginx (Port $nginxPort) \u2022 PHP: ${if (newSitePhpEnabled) "Enabled (FastCGI)" else "Disabled (Static)"}",
+                        text = "Engine: ${activeWebEngine.displayName} (Port $nginxPort) \u2022 PHP: ${if (newSitePhpEnabled) "Enabled (FastCGI)" else "Disabled (Static)"}",
                         fontSize = 11.sp,
                         color = A10TextSecondary
                     )
@@ -447,6 +458,7 @@ fun SitesScreen(
 @Composable
 private fun WebsiteItemCard(
     site: LocalWebsite,
+    activeWebEngine: EngineType,
     isSiteRunning: Boolean,
     nginxPort: Int,
     isBusy: Boolean,
@@ -539,7 +551,7 @@ private fun WebsiteItemCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Port $nginxPort  \u2022  PHP: ${if (site.phpEnabled) "On" else "Off"}  \u2022  ${site.engine.displayName}  \u2022  ${site.fileCount} files",
+                    text = "Host ${site.domainName}  \u2022  PHP: ${if (site.phpEnabled) "On" else "Off"}  \u2022  ${activeWebEngine.displayName}  \u2022  ${site.fileCount} files",
                     fontSize = 11.sp,
                     color = A10TextSecondary
                 )

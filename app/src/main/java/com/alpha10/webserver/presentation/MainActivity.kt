@@ -143,6 +143,7 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
 
     val statuses by viewModel.engineStatuses.collectAsStateWithLifecycle()
     val userSettings by viewModel.userSettings.collectAsStateWithLifecycle()
+    val activeWebEngine by viewModel.activeWebEngine.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val nginxPort by viewModel.nginxPort.collectAsStateWithLifecycle()
     val allowLan by viewModel.allowLanAccess.collectAsStateWithLifecycle()
@@ -154,6 +155,9 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
     val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
     val phpIniSettings by viewModel.phpIniSettings.collectAsStateWithLifecycle()
     val phpExtensions by viewModel.phpExtensions.collectAsStateWithLifecycle()
+    val apacheSettings by viewModel.apacheSettings.collectAsStateWithLifecycle()
+    val apacheModules by viewModel.apacheModules.collectAsStateWithLifecycle()
+    val apacheSslReady by viewModel.apacheSslReady.collectAsStateWithLifecycle()
 
     var pendingSafUriForNewSite by remember { mutableStateOf<Uri?>(null) }
     var pendingRelinkSiteId by remember { mutableStateOf<String?>(null) }
@@ -208,9 +212,6 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
     }
 
     val navigateTab: (A10Tab) -> Unit = { tab ->
-        if (tab == A10Tab.SETTINGS && settingsInitialSection != "php") {
-            settingsInitialSection = "network"
-        }
         navController.navigate(tab.route) {
             popUpTo(A10Tab.HOME.route) { saveState = true }
             launchSingleTop = true
@@ -352,6 +353,9 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                 val activeSiteId = websites.firstOrNull { it.isActiveRoot }?.id ?: "default"
                 DashboardScreen(
                     statuses = statuses,
+                    activeWebEngine = activeWebEngine,
+                    apacheSettings = apacheSettings,
+                    apacheSslReady = apacheSslReady,
                     uiState = uiState,
                     nginxPort = nginxPort,
                     allowLan = allowLan,
@@ -359,15 +363,16 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     websiteCount = websites.size,
                     activeWebsiteFolder = activeWebsiteFolder,
                     deviceMetrics = deviceMetrics,
-                    onStartNginx = viewModel::startNginx,
-                    onStopNginx = viewModel::stopNginx,
-                    onRestartNginx = viewModel::restartNginx,
+                    onSelectWebEngine = viewModel::selectWebServerEngine,
+                    onStartActiveWebServer = viewModel::startActiveWebServer,
+                    onStopActiveWebServer = viewModel::stopActiveWebServer,
+                    onRestartActiveWebServer = viewModel::restartActiveWebServer,
                     onStartPhpFpm = viewModel::startPhpFpm,
                     onStopPhpFpm = viewModel::stopPhpFpm,
                     onStartAllServices = viewModel::startAllServices,
                     onStopAllServices = viewModel::stopAllServices,
-                    onValidateNginx = viewModel::validateNginx,
-                    onVerifyNginx = viewModel::installOrVerifyNginx,
+                    onValidateActiveWebServer = viewModel::validateActiveWebServer,
+                    onVerifyActiveWebServer = viewModel::verifyActiveWebServer,
                     onVerifyPhp = viewModel::verifyPhpRuntimes,
                     onImportOfflinePackage = openZipPicker,
                     onOpenSites = { navigateTab(A10Tab.SITES) },
@@ -377,6 +382,10 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     onOpenActiveSiteConfig = {
                         navController.navigate("site_details/$activeSiteId/${WebsiteDetailTab.CONFIG.name}")
                     },
+                    onOpenApacheSettings = {
+                        settingsInitialSection = "apache"
+                        navigateTab(A10Tab.SETTINGS)
+                    },
                     onOpenDatabase = { navigateTab(A10Tab.DATABASE) },
                     onOpenConsole = { navigateTab(A10Tab.CONSOLE) },
                     onNotify = viewModel::notifyBanner,
@@ -385,9 +394,11 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
             }
 
             composable(A10Tab.SITES.route) {
+                val activeWebState = statuses[activeWebEngine]?.state ?: EngineState.NOT_INSTALLED
                 SitesScreen(
                     websites = websites,
-                    nginxState = statuses[EngineType.NGINX]?.state ?: EngineState.NOT_INSTALLED,
+                    activeWebEngine = activeWebEngine,
+                    activeWebState = activeWebState,
                     nginxPort = nginxPort,
                     pendingSafUriForNewSite = pendingSafUriForNewSite,
                     uiState = uiState,
@@ -399,7 +410,7 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     onOpenWebsiteDetails = { siteId, tab ->
                         navController.navigate("site_details/$siteId/${tab.name}")
                     },
-                    onValidateNginx = viewModel::validateNginx,
+                    onValidateActiveWebServer = viewModel::validateActiveWebServer,
                     onImportOfflinePackage = openZipPicker,
                     onDismissBanner = viewModel::dismissBanner
                 )
@@ -419,31 +430,39 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                 val site = websites.firstOrNull { it.id == siteId } ?: websites.firstOrNull()
                 val phpCliStatus = statuses[EngineType.PHP_CLI]
                 val phpFpmStatus = statuses[EngineType.PHP_FPM]
+                val activeWebState = statuses[activeWebEngine]?.state ?: EngineState.NOT_INSTALLED
 
                 if (site != null) {
                     WebsiteDetailsScreen(
                         website = site,
                         initialTab = initialTab,
-                        nginxState = statuses[EngineType.NGINX]?.state ?: EngineState.NOT_INSTALLED,
+                        activeWebEngine = activeWebEngine,
+                        activeWebState = activeWebState,
                         phpFpmState = phpFpmStatus?.state ?: EngineState.NOT_INSTALLED,
                         phpCliState = phpCliStatus?.state ?: EngineState.NOT_INSTALLED,
                         phpVersion = phpCliStatus?.version ?: phpFpmStatus?.version,
                         phpExtensions = phpExtensions,
+                        apacheSettings = apacheSettings,
+                        apacheModules = apacheModules,
+                        apacheSslReady = apacheSslReady,
                         nginxPort = nginxPort,
                         allowLan = allowLan,
                         lanAddresses = lanAddresses,
                         nginxConfFile = viewModel.nginxConfFile,
+                        apacheConfFile = viewModel.apacheConfFile,
+                        websiteVhostFile = viewModel.getWebsiteVhostFile(site.folderName),
                         uiState = uiState,
                         onBack = { navController.popBackStack() },
-                        onStartNginx = viewModel::startNginx,
-                        onStopNginx = viewModel::stopNginx,
-                        onRestartNginx = viewModel::restartNginx,
+                        onStartActiveWebServer = viewModel::startActiveWebServer,
+                        onStopActiveWebServer = viewModel::stopActiveWebServer,
+                        onRestartActiveWebServer = viewModel::restartActiveWebServer,
                         onStartPhpFpm = viewModel::startPhpFpm,
                         onStopPhpFpm = viewModel::stopPhpFpm,
                         onToggleWebsitePhp = viewModel::setWebsitePhpEnabled,
+                        onUpdateDomainName = viewModel::updateWebsiteDomainName,
                         onCreateSampleInfoPhp = viewModel::createSampleInfoPhp,
                         onActivateSite = viewModel::activateWebsite,
-                        onValidateNginx = viewModel::validateNginx,
+                        onValidateActiveWebServer = viewModel::validateActiveWebServer,
                         onSyncFromSaf = viewModel::syncWebsiteFromSaf,
                         onPickSafRootForSite = { targetId ->
                             pendingRelinkSiteId = targetId
@@ -458,6 +477,7 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                         onRenameFile = viewModel::renameFileEntry,
                         onDeleteFile = viewModel::deleteFileEntry,
                         onReadNginxLog = viewModel::readNginxLogFile,
+                        onReadApacheLog = viewModel::readApacheLogFile,
                         onReadPhpLog = viewModel::readPhpLogFile,
                         onOpenFileEditor = { targetFile ->
                             editingFilePath = targetFile.absolutePath
@@ -465,6 +485,10 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                         },
                         onOpenGlobalPhpSettings = {
                             settingsInitialSection = "php"
+                            navigateTab(A10Tab.SETTINGS)
+                        },
+                        onOpenGlobalApacheSettings = {
+                            settingsInitialSection = "apache"
                             navigateTab(A10Tab.SETTINGS)
                         },
                         onNotify = viewModel::notifyBanner,
@@ -492,6 +516,8 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
             composable(A10Tab.CONSOLE.route) {
                 ConsoleScreen(
                     statuses = statuses,
+                    activeWebEngine = activeWebEngine,
+                    apacheModules = apacheModules,
                     logs = logs,
                     websites = websites,
                     diagnostics = diagnostics,
@@ -501,7 +527,9 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     nativeLibDir = viewModel.nativeLibraryDirPath,
                     appDataDir = viewModel.appDataRootPath,
                     onValidateNginx = viewModel::validateNginx,
+                    onValidateApache = viewModel::validateApache,
                     onVerifyNginx = viewModel::installOrVerifyNginx,
+                    onVerifyApache = viewModel::verifyApacheRuntime,
                     onRunPhpCli = viewModel::runPhpCliCommand,
                     onRunDiagnostics = viewModel::runDiagnostics,
                     onRefreshStatuses = viewModel::refresh,
@@ -513,8 +541,13 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
             composable(A10Tab.SETTINGS.route) {
                 val phpCliStatus = statuses[EngineType.PHP_CLI]
                 val phpFpmStatus = statuses[EngineType.PHP_FPM]
+                val apacheStatus = statuses[EngineType.APACHE]
                 SettingsScreen(
                     userSettings = userSettings,
+                    activeWebEngine = activeWebEngine,
+                    apacheStatus = apacheStatus,
+                    apacheSettings = apacheSettings,
+                    apacheSslReady = apacheSslReady,
                     phpIniSettings = phpIniSettings,
                     phpCliState = phpCliStatus?.state ?: EngineState.NOT_INSTALLED,
                     phpFpmState = phpFpmStatus?.state ?: EngineState.NOT_INSTALLED,
@@ -527,10 +560,13 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     uiState = uiState,
                     initialSection = settingsInitialSection,
                     onApplyNetworkConfig = viewModel::updateNginxEndpoint,
+                    onSaveApacheSettings = viewModel::updateApacheSettings,
+                    onGenerateApacheSslCert = viewModel::generateApacheSelfSignedCert,
                     onSavePhpIniSettings = viewModel::updatePhpIniSettings,
                     onUpdateAppearance = viewModel::updateAppearance,
                     onUpdateSecurityAndLogging = viewModel::updateSecurityAndLogging,
                     onVerifyNginx = viewModel::installOrVerifyNginx,
+                    onVerifyApache = viewModel::verifyApacheRuntime,
                     onVerifyPhp = viewModel::verifyPhpRuntimes,
                     onImportOfflinePackage = openZipPicker,
                     onExportBackupZip = {

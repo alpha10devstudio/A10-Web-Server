@@ -58,10 +58,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alpha10.webserver.BuildConfig
+import com.alpha10.webserver.domain.model.ApacheConfigSettings
 import com.alpha10.webserver.domain.model.AppLanguage
 import com.alpha10.webserver.domain.model.AppThemeMode
 import com.alpha10.webserver.domain.model.DeviceMetrics
 import com.alpha10.webserver.domain.model.EngineState
+import com.alpha10.webserver.domain.model.EngineStatus
+import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.PhpIniSettings
 import com.alpha10.webserver.infrastructure.storage.AppUserSettings
 import com.alpha10.webserver.presentation.components.A10FeedbackBanner
@@ -78,6 +81,10 @@ import com.alpha10.webserver.presentation.theme.A10TextSecondary
 @Composable
 fun SettingsScreen(
     userSettings: AppUserSettings,
+    activeWebEngine: EngineType,
+    apacheStatus: EngineStatus?,
+    apacheSettings: ApacheConfigSettings,
+    apacheSslReady: Boolean,
     phpIniSettings: PhpIniSettings,
     phpCliState: EngineState,
     phpFpmState: EngineState,
@@ -90,10 +97,13 @@ fun SettingsScreen(
     uiState: DashboardUiState,
     initialSection: String = "network",
     onApplyNetworkConfig: (Int, Boolean) -> Unit,
+    onSaveApacheSettings: (ApacheConfigSettings) -> Unit,
+    onGenerateApacheSslCert: () -> Unit,
     onSavePhpIniSettings: (PhpIniSettings) -> Unit,
     onUpdateAppearance: (AppThemeMode, AppLanguage) -> Unit,
     onUpdateSecurityAndLogging: (Boolean, Boolean) -> Unit,
     onVerifyNginx: () -> Unit,
+    onVerifyApache: () -> Unit,
     onVerifyPhp: () -> Unit,
     onImportOfflinePackage: () -> Unit,
     onExportBackupZip: () -> Unit,
@@ -116,6 +126,16 @@ fun SettingsScreen(
     var timezoneInput by remember(phpIniSettings) { mutableStateOf(phpIniSettings.timezone) }
     var displayErrorsToggle by remember(phpIniSettings) { mutableStateOf(phpIniSettings.displayErrors) }
     var opcacheToggle by remember(phpIniSettings) { mutableStateOf(phpIniSettings.opcacheEnabled) }
+
+    var apacheHttpsToggle by remember(apacheSettings) { mutableStateOf(apacheSettings.httpsEnabled) }
+    var apacheHttpsPortInput by remember(apacheSettings) { mutableStateOf(apacheSettings.httpsPort.toString()) }
+    var apacheListingToggle by remember(apacheSettings) { mutableStateOf(apacheSettings.directoryListing) }
+    var apacheHtaccessToggle by remember(apacheSettings) { mutableStateOf(apacheSettings.allowHtaccess) }
+    var apacheRewriteToggle by remember(apacheSettings) { mutableStateOf(apacheSettings.enableRewrite) }
+    var apacheHeadersToggle by remember(apacheSettings) { mutableStateOf(apacheSettings.enableHeaders) }
+    var apacheDeflateToggle by remember(apacheSettings) { mutableStateOf(apacheSettings.enableDeflate) }
+    var apacheStatusToggle by remember(apacheSettings) { mutableStateOf(apacheSettings.enableStatus) }
+    var apacheMaxWorkersInput by remember(apacheSettings) { mutableStateOf(apacheSettings.maxRequestWorkers.toString()) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -225,12 +245,12 @@ fun SettingsScreen(
             SettingsExpandableCard(
                 icon = Icons.Outlined.Tune,
                 title = "Server Defaults",
-                subtitle = "Engine: Nginx \u2022 Default HTTP: ${userSettings.nginxPort} \u2022 PHP ${phpVersion ?: "8.3"}",
+                subtitle = "Active: ${activeWebEngine.displayName} \u2022 HTTP ${userSettings.nginxPort} \u2022 HTTPS ${apacheSettings.httpsPort}",
                 expanded = expandedSection == "defaults",
                 onToggle = { expandedSection = if (expandedSection == "defaults") "" else "defaults" }
             ) {
                 Text(
-                    text = "Primary Web Server: Nginx (Phase 01)\nPHP Runtime: PHP 8.3 CLI + PHP-FPM FastCGI (Phase 02)\nSecondary Engine: Apache (Phase 03)\nMariaDB Default Port: 3306 (Phase 04)\nMySQL Port: 3307 (Phase 05)\nForeground Service Notification: Enabled when active",
+                    text = "Active Web Server: ${activeWebEngine.displayName} (Mutual Exclusion Mode)\nPrimary Engine: Nginx 1.26.2 (Phase 01)\nPHP Runtime: PHP 8.3 CLI + PHP-FPM FastCGI (Phase 02)\nSecondary Engine: Apache HTTP Server 2.4.62 (Phase 03, HTTPS :${apacheSettings.httpsPort})\nMariaDB Default Port: 3306 (Phase 04)\nMySQL Port: 3307 (Phase 05)\nForeground Service Notification: Enabled when active",
                     color = A10TextSecondary,
                     fontSize = 12.sp
                 )
@@ -360,14 +380,146 @@ fun SettingsScreen(
 
         item {
             SettingsExpandableCard(
+                icon = Icons.Outlined.Tune,
+                title = "Apache Configuration (httpd.conf)",
+                subtitle = "HTTPS ${if (apacheSettings.httpsEnabled) "On" else "Off"} \u2022 .htaccess ${if (apacheSettings.allowHtaccess) "All" else "None"} \u2022 Rewrite ${if (apacheSettings.enableRewrite) "On" else "Off"}",
+                expanded = expandedSection == "apache",
+                onToggle = { expandedSection = if (expandedSection == "apache") "" else "apache" }
+            ) {
+                Text(
+                    text = "Status: ${apacheStatus?.state?.label ?: EngineState.NOT_INSTALLED.label} \u2022 Version: ${apacheStatus?.version ?: "2.4.62"} \u2022 SSL Cert: ${if (apacheSslReady) "Ready" else "Missing"}",
+                    fontSize = 12.sp,
+                    color = Color(0xFF93C5FD)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onGenerateApacheSslCert,
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, A10SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (apacheSslReady) "Regenerate Offline SSL Certificate" else "Generate Offline SSL Certificate",
+                        fontSize = 12.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("HTTPS VirtualHost (mod_ssl)", color = A10TextPrimary, fontSize = 13.sp)
+                        Text("Serves HTTPS on port ${apacheHttpsPortInput.ifBlank { "8443" }} using self-signed cert", color = A10TextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(checked = apacheHttpsToggle, onCheckedChange = { apacheHttpsToggle = it })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = apacheHttpsPortInput,
+                        onValueChange = { apacheHttpsPortInput = it.filter(Char::isDigit) },
+                        label = { Text("HTTPS Port") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = apacheMaxWorkersInput,
+                        onValueChange = { apacheMaxWorkersInput = it.filter(Char::isDigit) },
+                        label = { Text("MaxRequestWorkers") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Directory Listing (Options Indexes)", color = A10TextPrimary, fontSize = 13.sp)
+                    Switch(checked = apacheListingToggle, onCheckedChange = { apacheListingToggle = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(".htaccess Overrides (AllowOverride All)", color = A10TextPrimary, fontSize = 13.sp)
+                    Switch(checked = apacheHtaccessToggle, onCheckedChange = { apacheHtaccessToggle = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("URL Rewriting (mod_rewrite)", color = A10TextPrimary, fontSize = 13.sp)
+                    Switch(checked = apacheRewriteToggle, onCheckedChange = { apacheRewriteToggle = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Custom Headers (mod_headers)", color = A10TextPrimary, fontSize = 13.sp)
+                    Switch(checked = apacheHeadersToggle, onCheckedChange = { apacheHeadersToggle = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Gzip Compression (mod_deflate)", color = A10TextPrimary, fontSize = 13.sp)
+                    Switch(checked = apacheDeflateToggle, onCheckedChange = { apacheDeflateToggle = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Local Status Endpoint (mod_status)", color = A10TextPrimary, fontSize = 13.sp)
+                    Switch(checked = apacheStatusToggle, onCheckedChange = { apacheStatusToggle = it })
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        onSaveApacheSettings(
+                            ApacheConfigSettings(
+                                httpsEnabled = apacheHttpsToggle,
+                                httpsPort = apacheHttpsPortInput.toIntOrNull() ?: apacheSettings.httpsPort,
+                                directoryListing = apacheListingToggle,
+                                allowHtaccess = apacheHtaccessToggle,
+                                enableRewrite = apacheRewriteToggle,
+                                enableHeaders = apacheHeadersToggle,
+                                enableDeflate = apacheDeflateToggle,
+                                enableStatus = apacheStatusToggle,
+                                maxRequestWorkers = apacheMaxWorkersInput.toIntOrNull() ?: apacheSettings.maxRequestWorkers
+                            )
+                        )
+                    },
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save & Apply httpd.conf", fontSize = 13.sp)
+                }
+            }
+        }
+
+        item {
+            SettingsExpandableCard(
                 icon = Icons.Outlined.Build,
                 title = "Runtime Management",
-                subtitle = "Nginx & PHP 8.3 (Installed), Apache/DB (Phase 03–05)",
+                subtitle = "Nginx, Apache 2.4 & PHP 8.3 (Installed), DB (Phase 04–05)",
                 expanded = expandedSection == "runtime",
                 onToggle = { expandedSection = if (expandedSection == "runtime") "" else "runtime" }
             ) {
                 Text(
-                    text = "Verify embedded arm64-v8a Nginx & PHP 8.3 binaries or import offline SHA-256 verified ZIP runtime bundles.",
+                    text = "Verify embedded arm64-v8a Nginx, Apache & PHP 8.3 binaries or import offline SHA-256 verified ZIP runtime bundles.",
                     color = A10TextSecondary,
                     fontSize = 13.sp
                 )
@@ -383,6 +535,18 @@ fun SettingsScreen(
                         Text("Verify Nginx", fontSize = 12.sp)
                     }
                     Button(
+                        onClick = onVerifyApache,
+                        enabled = !uiState.isBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Verify Apache", fontSize = 12.sp)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
                         onClick = onVerifyPhp,
                         enabled = !uiState.isBusy,
                         shape = RoundedCornerShape(10.dp),
@@ -391,16 +555,15 @@ fun SettingsScreen(
                     ) {
                         Text("Verify PHP 8.3", fontSize = 12.sp)
                     }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onImportOfflinePackage,
-                    enabled = !uiState.isBusy,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, A10SurfaceBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Import ZIP Package", fontSize = 12.sp)
+                    OutlinedButton(
+                        onClick = onImportOfflinePackage,
+                        enabled = !uiState.isBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, A10SurfaceBorder),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Import ZIP", fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -589,7 +752,7 @@ fun SettingsScreen(
                 onToggle = { expandedSection = if (expandedSection == "about") "" else "about" }
             ) {
                 Text(
-                    text = "A10 Web Server v${BuildConfig.VERSION_NAME}\nDeveloper: Alpha 10 Dev Studio\nTagline: Your Android. Your Server.\n\nBundled Open-Source Components:\n\u2022 Nginx 1.26.2 (BSD-2-Clause)\n\u2022 PHP 8.3.14 CLI & PHP-FPM (PHP License 3.01)\n\u2022 OpenSSL 3.3.2 (Apache-2.0)\n\u2022 PCRE2 10.44 & Oniguruma 6.9.9 (BSD)\n\u2022 libxml2, libiconv, libpng, curl, libzip, zlib",
+                    text = "A10 Web Server v${BuildConfig.VERSION_NAME}\nDeveloper: Alpha 10 Dev Studio\nTagline: Your Android. Your Server.\n\nBundled Open-Source Components:\n\u2022 Nginx 1.26.2 (BSD-2-Clause)\n\u2022 Apache HTTP Server 2.4.62 (Apache-2.0)\n\u2022 APR 1.7.5 & APR-util 1.6.3 (Apache-2.0)\n\u2022 PHP 8.3.14 CLI & PHP-FPM (PHP License 3.01)\n\u2022 OpenSSL 3.3.2 (Apache-2.0)\n\u2022 Expat 2.6.4, PCRE2 10.44 & Oniguruma 6.9.9 (MIT/BSD)\n\u2022 libxml2, libiconv, libpng, curl, libzip, zlib",
                     color = A10TextSecondary,
                     fontSize = 12.sp
                 )

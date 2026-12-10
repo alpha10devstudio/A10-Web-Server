@@ -16,7 +16,7 @@ enum class EngineType(
         displayName = "Apache HTTP Server",
         defaultPort = 8080,
         category = EngineCategory.HTTP_SERVER,
-        phaseNote = "Scheduled for Phase 03 (v0.3.0)"
+        phaseNote = "Phase 03 Secondary HTTP Engine"
     ),
     PHP_CLI(
         displayName = "PHP CLI",

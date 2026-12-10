@@ -94,6 +94,8 @@ private enum class TerminalMode(val label: String) {
 @Composable
 fun ConsoleScreen(
     statuses: Map<EngineType, EngineStatus>,
+    activeWebEngine: EngineType,
+    apacheModules: List<String>,
     logs: List<LogEntry>,
     websites: List<LocalWebsite>,
     diagnostics: List<DiagnosticCheckResult>,
@@ -103,7 +105,9 @@ fun ConsoleScreen(
     nativeLibDir: String,
     appDataDir: String,
     onValidateNginx: () -> Unit,
+    onValidateApache: () -> Unit,
     onVerifyNginx: () -> Unit,
+    onVerifyApache: () -> Unit,
     onRunPhpCli: suspend (String) -> Result<String>,
     onRunDiagnostics: () -> Unit,
     onRefreshStatuses: () -> Unit,
@@ -119,7 +123,9 @@ fun ConsoleScreen(
     var frozenLogs by remember { mutableStateOf<List<LogEntry>>(emptyList()) }
     var errorSearchQuery by remember { mutableStateOf("") }
     var commandInput by remember { mutableStateOf("") }
-    val appShellHistory = remember { mutableStateListOf("help", "status", "nginx -t", "sites") }
+    val appShellHistory = remember {
+        mutableStateListOf("help", "status", "nginx -t", "httpd -t", "httpd -M", "sites")
+    }
     val phpCliHistory = remember {
         mutableStateListOf("-v", "-m", "--ini", "-r \"echo phpversion();\"")
     }
@@ -187,9 +193,11 @@ fun ConsoleScreen(
         when (cmd.lowercase(Locale.US)) {
             "help" -> {
                 terminalLines.add("Local inspection commands:")
-                terminalLines.add("  status    - Live Nginx, PHP CLI & PHP-FPM summary")
+                terminalLines.add("  status    - Live Nginx, Apache, PHP CLI & PHP-FPM summary")
                 terminalLines.add("  nginx -t  - Validate nginx.conf syntax")
-                terminalLines.add("  verify    - Verify native libraries")
+                terminalLines.add("  httpd -t  - Validate Apache httpd.conf syntax")
+                terminalLines.add("  httpd -M  - List compiled Apache modules")
+                terminalLines.add("  verify    - Verify native Nginx & Apache libraries")
                 terminalLines.add("  sites     - List registered local websites")
                 terminalLines.add("  paths     - Print nativeLibDir & appDataDir")
                 terminalLines.add("  diag      - Execute full diagnostics suite")
@@ -198,20 +206,37 @@ fun ConsoleScreen(
             "clear" -> terminalLines.clear()
             "status" -> {
                 val nginx = statuses[EngineType.NGINX]
+                val apache = statuses[EngineType.APACHE]
                 val phpCli = statuses[EngineType.PHP_CLI]
                 val phpFpm = statuses[EngineType.PHP_FPM]
+                terminalLines.add("Active Engine: ${activeWebEngine.displayName} (Mutual Exclusion)")
                 terminalLines.add("Nginx:   ${nginx?.state ?: EngineState.NOT_INSTALLED} (PID=${nginx?.pid ?: "-"}, port=$nginxPort, lan=$allowLan)")
+                terminalLines.add("Apache:  ${apache?.state ?: EngineState.NOT_INSTALLED} (v${apache?.version ?: "-"}, PID=${apache?.pid ?: "-"}, port=$nginxPort)")
                 terminalLines.add("PHP CLI: ${phpCli?.state ?: EngineState.NOT_INSTALLED} (v${phpCli?.version ?: "not verified"})")
                 terminalLines.add("PHP-FPM: ${phpFpm?.state ?: EngineState.NOT_INSTALLED} (PID=${phpFpm?.pid ?: "-"}, ${phpFpm?.bindAddress ?: "unix"})")
-                terminalLines.add("JNI Core: ${if (isNativeCoreLoaded) "loaded" else "not loaded"} | Apache: Phase 03 | DB: Phase 04")
+                terminalLines.add("JNI Core: ${if (isNativeCoreLoaded) "loaded" else "not loaded"} | DB: Phase 04–05")
             }
             "nginx -t" -> {
                 terminalLines.add("Running native nginx -t validation (check Live Logs)...")
                 onValidateNginx()
             }
+            "httpd -t" -> {
+                terminalLines.add("Running native httpd -t validation (check Live Logs)...")
+                onValidateApache()
+            }
+            "httpd -M" -> {
+                if (apacheModules.isEmpty()) {
+                    terminalLines.add("Apache module list not loaded yet; verifying runtime...")
+                    onVerifyApache()
+                } else {
+                    terminalLines.add("Loaded Apache Modules (${apacheModules.size}):")
+                    apacheModules.forEach { terminalLines.add("  $it") }
+                }
+            }
             "verify" -> {
-                terminalLines.add("Verifying native runtime libraries...")
+                terminalLines.add("Verifying native Nginx & Apache runtime libraries...")
                 onVerifyNginx()
+                onVerifyApache()
             }
             "diag" -> {
                 terminalLines.add("Running diagnostics suite...")
@@ -352,7 +377,7 @@ fun ConsoleScreen(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf("all", "nginx", "php", "installer", "app").forEach { src ->
+                                listOf("all", "nginx", "apache", "php", "installer", "app").forEach { src ->
                                     FilterChip(
                                         selected = sourceFilter == src,
                                         onClick = { sourceFilter = src },

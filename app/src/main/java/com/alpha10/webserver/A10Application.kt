@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import com.alpha10.webserver.application.installer.RuntimePackageInstaller
 import com.alpha10.webserver.application.manager.ServerCoreManager
+import com.alpha10.webserver.infrastructure.engine.ApacheEngine
 import com.alpha10.webserver.infrastructure.engine.NginxEngine
 import com.alpha10.webserver.infrastructure.engine.PhpCliEngine
 import com.alpha10.webserver.infrastructure.engine.PhpFpmEngine
@@ -15,6 +16,7 @@ class A10AppContainer(context: Context) {
     val storageManager = A10StorageManager(context)
     val logger = A10Logger(storageManager)
     val nginxEngine = NginxEngine(storageManager, logger)
+    val apacheEngine = ApacheEngine(storageManager, logger)
     val phpCliEngine = PhpCliEngine(storageManager, logger)
     val phpFpmEngine = PhpFpmEngine(storageManager, logger)
     val packageInstaller = RuntimePackageInstaller(storageManager, logger)
@@ -24,6 +26,7 @@ class A10AppContainer(context: Context) {
         storageManager = storageManager,
         logger = logger,
         nginxEngine = nginxEngine,
+        apacheEngine = apacheEngine,
         phpCliEngine = phpCliEngine,
         phpFpmEngine = phpFpmEngine,
         packageInstaller = packageInstaller,

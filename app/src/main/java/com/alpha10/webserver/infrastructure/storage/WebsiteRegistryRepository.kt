@@ -1,5 +1,6 @@
 package com.alpha10.webserver.infrastructure.storage
 
+import com.alpha10.webserver.domain.model.ApacheConfigSettings
 import com.alpha10.webserver.domain.model.AppLanguage
 import com.alpha10.webserver.domain.model.AppThemeMode
 import com.alpha10.webserver.domain.model.EngineType
@@ -16,17 +17,20 @@ data class PersistedWebsiteRecord(
     val id: String,
     val name: String,
     val folderName: String,
+    val domainName: String = if (folderName == "default") "localhost" else "$folderName.localhost",
     val safTreeUri: String? = null,
     val safDisplayPath: String? = null,
     val port: Int = 8080,
     val engine: EngineType = EngineType.NGINX,
     val phpEnabled: Boolean = false,
+    val httpsEnabled: Boolean = false,
     val lastSyncedAt: Long? = null
 )
 
 data class AppUserSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val language: AppLanguage = AppLanguage.ENGLISH,
+    val activeWebEngine: EngineType = EngineType.NGINX,
     val nginxPort: Int = 8080,
     val allowLan: Boolean = false,
     val activeSiteFolder: String = "default",
@@ -45,6 +49,9 @@ class WebsiteRegistryRepository(
 
     private val phpSettingsFile: File
         get() = File(storageManager.metadataDir, "php_settings.json")
+
+    private val apacheSettingsFile: File
+        get() = File(storageManager.metadataDir, "apache_settings.json")
 
     fun loadWebsiteRecords(): List<PersistedWebsiteRecord> {
         storageManager.ensureDirectoryLayout()
@@ -77,9 +84,14 @@ class WebsiteRegistryRepository(
             val obj = JSONObject(settingsFile.readText())
             val themeName = obj.optString("themeMode", AppThemeMode.DARK.name)
             val langName = obj.optString("language", AppLanguage.ENGLISH.name)
+            val webEngineName = obj.optString("activeWebEngine", EngineType.NGINX.name)
+            val parsedWebEngine = EngineType.entries.firstOrNull {
+                it.name == webEngineName && (it == EngineType.NGINX || it == EngineType.APACHE)
+            } ?: EngineType.NGINX
             AppUserSettings(
                 themeMode = AppThemeMode.entries.firstOrNull { it.name == themeName } ?: AppThemeMode.DARK,
                 language = AppLanguage.entries.firstOrNull { it.name == langName } ?: AppLanguage.ENGLISH,
+                activeWebEngine = parsedWebEngine,
                 nginxPort = obj.optInt("nginxPort", 8080).coerceIn(1024, 65535),
                 allowLan = obj.optBoolean("allowLan", false),
                 activeSiteFolder = obj.optString("activeSiteFolder", "default").ifBlank { "default" },
@@ -94,6 +106,7 @@ class WebsiteRegistryRepository(
         val obj = JSONObject().apply {
             put("themeMode", settings.themeMode.name)
             put("language", settings.language.name)
+            put("activeWebEngine", settings.activeWebEngine.name)
             put("nginxPort", settings.nginxPort)
             put("allowLan", settings.allowLan)
             put("activeSiteFolder", settings.activeSiteFolder)
@@ -142,6 +155,41 @@ class WebsiteRegistryRepository(
             put("opcacheEnabled", settings.opcacheEnabled)
         }
         phpSettingsFile.writeText(obj.toString(2))
+    }
+
+    fun loadApacheSettings(): ApacheConfigSettings {
+        storageManager.ensureDirectoryLayout()
+        if (!apacheSettingsFile.exists()) return ApacheConfigSettings()
+        return runCatching {
+            val obj = JSONObject(apacheSettingsFile.readText())
+            ApacheConfigSettings(
+                httpsEnabled = obj.optBoolean("httpsEnabled", false),
+                httpsPort = obj.optInt("httpsPort", 8443).coerceIn(1024, 65535),
+                directoryListing = obj.optBoolean("directoryListing", false),
+                allowHtaccess = obj.optBoolean("allowHtaccess", true),
+                enableRewrite = obj.optBoolean("enableRewrite", true),
+                enableHeaders = obj.optBoolean("enableHeaders", true),
+                enableDeflate = obj.optBoolean("enableDeflate", true),
+                enableStatus = obj.optBoolean("enableStatus", true),
+                maxRequestWorkers = obj.optInt("maxRequestWorkers", 16).coerceIn(4, 64)
+            )
+        }.getOrDefault(ApacheConfigSettings())
+    }
+
+    fun saveApacheSettings(settings: ApacheConfigSettings) {
+        storageManager.ensureDirectoryLayout()
+        val obj = JSONObject().apply {
+            put("httpsEnabled", settings.httpsEnabled)
+            put("httpsPort", settings.httpsPort)
+            put("directoryListing", settings.directoryListing)
+            put("allowHtaccess", settings.allowHtaccess)
+            put("enableRewrite", settings.enableRewrite)
+            put("enableHeaders", settings.enableHeaders)
+            put("enableDeflate", settings.enableDeflate)
+            put("enableStatus", settings.enableStatus)
+            put("maxRequestWorkers", settings.maxRequestWorkers)
+        }
+        apacheSettingsFile.writeText(obj.toString(2))
     }
 
     fun listDirectory(dir: File): Result<List<LocalFileEntry>> = runCatching {
@@ -303,17 +351,21 @@ class WebsiteRegistryRepository(
             val result = mutableListOf<PersistedWebsiteRecord>()
             for (i in 0 until array.length()) {
                 val item = array.getJSONObject(i)
+                val folderName = item.getString("folderName")
+                val defaultDomain = if (folderName == "default") "localhost" else "$folderName.localhost"
                 val engineName = item.optString("engine", EngineType.NGINX.name)
                 result.add(
                     PersistedWebsiteRecord(
                         id = item.getString("id"),
                         name = item.getString("name"),
-                        folderName = item.getString("folderName"),
+                        folderName = folderName,
+                        domainName = item.optString("domainName", defaultDomain).ifBlank { defaultDomain },
                         safTreeUri = item.optString("safTreeUri", "").ifBlank { null },
                         safDisplayPath = item.optString("safDisplayPath", "").ifBlank { null },
                         port = item.optInt("port", 8080),
                         engine = EngineType.entries.firstOrNull { it.name == engineName } ?: EngineType.NGINX,
                         phpEnabled = item.optBoolean("phpEnabled", false),
+                        httpsEnabled = item.optBoolean("httpsEnabled", false),
                         lastSyncedAt = if (item.has("lastSyncedAt") && !item.isNull("lastSyncedAt")) {
                             item.getLong("lastSyncedAt")
                         } else null
@@ -330,11 +382,13 @@ class WebsiteRegistryRepository(
                     put("id", rec.id)
                     put("name", rec.name)
                     put("folderName", rec.folderName)
+                    put("domainName", rec.domainName)
                     put("safTreeUri", rec.safTreeUri ?: JSONObject.NULL)
                     put("safDisplayPath", rec.safDisplayPath ?: JSONObject.NULL)
                     put("port", rec.port)
                     put("engine", rec.engine.name)
                     put("phpEnabled", rec.phpEnabled)
+                    put("httpsEnabled", rec.httpsEnabled)
                     put("lastSyncedAt", rec.lastSyncedAt ?: JSONObject.NULL)
                 }
                 array.put(obj)

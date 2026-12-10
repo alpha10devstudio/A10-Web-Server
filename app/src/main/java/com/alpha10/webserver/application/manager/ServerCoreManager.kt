@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.StatFs
 import com.alpha10.webserver.application.installer.RuntimeInstallResult
 import com.alpha10.webserver.application.installer.RuntimePackageInstaller
+import com.alpha10.webserver.domain.model.ApacheConfigSettings
 import com.alpha10.webserver.domain.model.AppLanguage
 import com.alpha10.webserver.domain.model.AppThemeMode
 import com.alpha10.webserver.domain.model.DeviceMetrics
@@ -18,6 +19,8 @@ import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalFileEntry
 import com.alpha10.webserver.domain.model.LocalWebsite
 import com.alpha10.webserver.domain.model.PhpIniSettings
+import com.alpha10.webserver.infrastructure.engine.ApacheConfigGenerator
+import com.alpha10.webserver.infrastructure.engine.ApacheEngine
 import com.alpha10.webserver.infrastructure.engine.NginxConfigGenerator
 import com.alpha10.webserver.infrastructure.engine.NginxEngine
 import com.alpha10.webserver.infrastructure.engine.PhpCliEngine
@@ -50,6 +53,7 @@ class ServerCoreManager(
     val storageManager: A10StorageManager,
     val logger: A10Logger,
     private val nginxEngine: NginxEngine,
+    private val apacheEngine: ApacheEngine,
     private val phpCliEngine: PhpCliEngine,
     private val phpFpmEngine: PhpFpmEngine,
     private val packageInstaller: RuntimePackageInstaller,
@@ -63,8 +67,20 @@ class ServerCoreManager(
     private val _userSettings = MutableStateFlow(AppUserSettings())
     val userSettings: StateFlow<AppUserSettings> = _userSettings.asStateFlow()
 
+    private val _activeWebEngine = MutableStateFlow(EngineType.NGINX)
+    val activeWebEngine: StateFlow<EngineType> = _activeWebEngine.asStateFlow()
+
     private val _phpIniSettings = MutableStateFlow(PhpIniSettings())
     val phpIniSettings: StateFlow<PhpIniSettings> = _phpIniSettings.asStateFlow()
+
+    private val _apacheSettings = MutableStateFlow(ApacheConfigSettings())
+    val apacheSettings: StateFlow<ApacheConfigSettings> = _apacheSettings.asStateFlow()
+
+    private val _apacheModules = MutableStateFlow<List<String>>(emptyList())
+    val apacheModules: StateFlow<List<String>> = _apacheModules.asStateFlow()
+
+    private val _apacheSslReady = MutableStateFlow(false)
+    val apacheSslReady: StateFlow<Boolean> = _apacheSslReady.asStateFlow()
 
     private val _phpExtensions = MutableStateFlow<List<String>>(emptyList())
     val phpExtensions: StateFlow<List<String>> = _phpExtensions.asStateFlow()
@@ -100,11 +116,14 @@ class ServerCoreManager(
         storageManager.ensureDirectoryLayout()
         val loadedSettings = websiteRegistry.loadSettings()
         val loadedPhpIni = websiteRegistry.loadPhpIniSettings()
+        val loadedApacheSettings = websiteRegistry.loadApacheSettings()
         val records = websiteRegistry.loadWebsiteRecords()
         val activeRecord = records.firstOrNull { it.folderName == loadedSettings.activeSiteFolder }
 
         _userSettings.value = loadedSettings
+        _activeWebEngine.value = loadedSettings.activeWebEngine
         _phpIniSettings.value = loadedPhpIni
+        _apacheSettings.value = loadedApacheSettings
         _nginxPort.value = loadedSettings.nginxPort
         _allowLanAccess.value = loadedSettings.allowLan
         _activeWebsiteFolder.value = loadedSettings.activeSiteFolder
@@ -120,19 +139,29 @@ class ServerCoreManager(
         if (File(storageManager.websitesDir, loadedSettings.activeSiteFolder).isDirectory) {
             nginxEngine.configureDocumentRoot(loadedSettings.activeSiteFolder)
         }
+
+        val mappedWebsites = mapRecordsToLocalWebsites(records, loadedSettings.activeSiteFolder, loadedSettings.nginxPort)
+        apacheEngine.configureEndpoint(loadedSettings.nginxPort, loadedSettings.allowLan)
+        apacheEngine.configureSettings(loadedApacheSettings)
+        apacheEngine.configureVirtualHosts(mappedWebsites, loadedSettings.activeSiteFolder, phpFpmEngine.socketFile)
+
         nginxEngine.install()
+        apacheEngine.install()
         phpCliEngine.install()
         phpFpmEngine.install()
+
         _phpExtensions.value = phpCliEngine.getLoadedExtensions()
+        _apacheModules.value = apacheEngine.getLoadedModulesSnapshot()
+        _apacheSslReady.value = apacheEngine.hasSslCertificate()
         refreshStatuses()
     }
 
     suspend fun refreshStatuses() {
         val nginxStatus = nginxEngine.getStatus()
+        val apacheStatus = apacheEngine.getStatus()
         val phpCliStatus = phpCliEngine.getStatus()
         val phpFpmStatus = phpFpmEngine.getStatus()
         val plannedEngines = listOf(
-            EngineType.APACHE,
             EngineType.MARIADB,
             EngineType.MYSQL
         ).associateWith { type ->
@@ -147,10 +176,13 @@ class ServerCoreManager(
 
         _engineStatuses.value = plannedEngines + mapOf(
             EngineType.NGINX to nginxStatus,
+            EngineType.APACHE to apacheStatus,
             EngineType.PHP_CLI to phpCliStatus,
             EngineType.PHP_FPM to phpFpmStatus
         )
         _phpExtensions.value = phpCliEngine.getLoadedExtensions()
+        _apacheModules.value = apacheEngine.getLoadedModulesSnapshot()
+        _apacheSslReady.value = apacheEngine.hasSslCertificate()
         _lanAddresses.value = PortChecker.getLocalLanIpv4Addresses()
         refreshWebsitesAndMetrics()
     }
@@ -212,15 +244,17 @@ class ServerCoreManager(
                 id = candidateSlug,
                 name = trimmed,
                 folderName = candidateSlug,
+                domainName = "$candidateSlug.localhost",
                 safTreeUri = safUriString,
                 safDisplayPath = displayPath,
                 port = _nginxPort.value,
-                engine = EngineType.NGINX,
+                engine = _activeWebEngine.value,
                 phpEnabled = phpEnabled,
                 lastSyncedAt = syncedTime
             )
             records.add(newRecord)
             websiteRegistry.saveWebsiteRecords(records)
+            syncApacheVirtualHosts(records)
             refreshWebsitesAndMetrics()
             _websites.value.first { it.folderName == candidateSlug }
         }
@@ -234,26 +268,65 @@ class ServerCoreManager(
             val updated = records[idx].copy(phpEnabled = enabled)
             records[idx] = updated
             websiteRegistry.saveWebsiteRecords(records)
+            syncApacheVirtualHosts(records)
             logger.info("php", "PHP-FPM ${if (enabled) "enabled" else "disabled"} for '${updated.name}'")
             updated
         }
         val updatedRecord = updateResult.getOrElse { return@withContext Result.failure(it) }
 
-        val finalRes = if (_activeWebsiteFolder.value == updatedRecord.folderName) {
-            nginxEngine.configurePhpIntegration(enabled, phpFpmEngine.socketFile).onSuccess {
-                if (enabled) {
-                    val fpmStatus = phpFpmEngine.getStatus()
-                    if (fpmStatus.isSupportedInCurrentBuild && fpmStatus.state != EngineState.RUNNING) {
-                        phpFpmEngine.start()
-                    }
-                }
+        if (enabled && (_activeWebsiteFolder.value == updatedRecord.folderName || _activeWebEngine.value == EngineType.APACHE)) {
+            val fpmStatus = phpFpmEngine.getStatus()
+            if (fpmStatus.isSupportedInCurrentBuild && fpmStatus.state != EngineState.RUNNING) {
+                phpFpmEngine.start()
             }
+        }
+
+        val nginxRes = if (_activeWebsiteFolder.value == updatedRecord.folderName) {
+            nginxEngine.configurePhpIntegration(enabled, phpFpmEngine.socketFile)
             val nginxState = nginxEngine.getStatus().state
-            if (nginxState == EngineState.RUNNING) {
-                nginxEngine.restart()
-            } else {
-                nginxEngine.validate()
+            if (nginxState == EngineState.RUNNING) nginxEngine.restart() else nginxEngine.validate()
+        } else {
+            Result.success(Unit)
+        }
+
+        val apacheState = apacheEngine.getStatus().state
+        val apacheRes = if (apacheState == EngineState.RUNNING) {
+            apacheEngine.restart()
+        } else if (apacheEngine.getStatus().isSupportedInCurrentBuild) {
+            apacheEngine.validate()
+        } else {
+            Result.success(Unit)
+        }
+
+        refreshStatuses()
+        when {
+            _activeWebEngine.value == EngineType.APACHE && apacheRes.isFailure -> apacheRes
+            nginxRes.isFailure -> nginxRes
+            else -> Result.success(Unit)
+        }
+    }
+
+    suspend fun updateWebsiteDomainName(siteId: String, rawDomain: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val updateResult = runCatching {
+            val clean = rawDomain.trim().lowercase(Locale.US)
+            require(clean.isNotEmpty() && Regex("^[a-z0-9.-]+$").matches(clean)) {
+                "Enter a valid hostname (letters, numbers, dots, hyphens)"
             }
+            val records = websiteRegistry.loadWebsiteRecords().toMutableList()
+            val idx = records.indexOfFirst { it.id == siteId }
+            require(idx >= 0) { "Website '$siteId' not found" }
+            records[idx] = records[idx].copy(domainName = clean)
+            websiteRegistry.saveWebsiteRecords(records)
+            syncApacheVirtualHosts(records)
+            logger.info("apache", "Updated VirtualHost ServerName for '${records[idx].name}' -> $clean")
+        }
+        if (updateResult.isFailure) return@withContext updateResult
+
+        val apacheStatus = apacheEngine.getStatus()
+        val finalRes = if (apacheStatus.state == EngineState.RUNNING) {
+            apacheEngine.restart()
+        } else if (apacheStatus.isSupportedInCurrentBuild) {
+            apacheEngine.validate()
         } else {
             Result.success(Unit)
         }
@@ -348,6 +421,7 @@ class ServerCoreManager(
             if (_activeWebsiteFolder.value == target.folderName) {
                 activateWebsite("default").getOrThrow()
             } else {
+                syncApacheVirtualHosts(records)
                 refreshWebsitesAndMetrics()
             }
             logger.info("app", "Removed '${target.name}' from app registry (project files preserved)")
@@ -365,6 +439,8 @@ class ServerCoreManager(
 
             if (_activeWebsiteFolder.value == target.folderName) {
                 activateWebsite("default").getOrThrow()
+            } else {
+                syncApacheVirtualHosts(records)
             }
             val dir = File(storageManager.websitesDir, target.folderName)
             if (dir.exists()) {
@@ -388,27 +464,41 @@ class ServerCoreManager(
             }
         }
 
-        val currentStatus = nginxEngine.getStatus()
+        val nginxStatus = nginxEngine.getStatus()
+        val apacheStatus = apacheEngine.getStatus()
         val phpEnabled = matchingRecord?.phpEnabled == true
         val configRes = withContext(Dispatchers.IO) {
             nginxEngine.configurePhpIntegration(phpEnabled, phpFpmEngine.socketFile)
                 .flatMap { nginxEngine.configureDocumentRoot(folderName) }
+                .flatMap {
+                    apacheEngine.configureVirtualHosts(
+                        mapRecordsToLocalWebsites(records, folderName, _nginxPort.value),
+                        folderName,
+                        phpFpmEngine.socketFile
+                    )
+                }
         }
         if (configRes.isFailure) return configRes
 
         val updatedSettings = _userSettings.value.copy(activeSiteFolder = folderName)
         websiteRegistry.saveSettings(updatedSettings)
         _userSettings.value = updatedSettings
-        _activeWebsiteFolder.value = nginxEngine.getActiveWebsiteFolder()
-        logger.info("nginx", "Switched active document root to websites/$folderName (phpEnabled=$phpEnabled)")
+        _activeWebsiteFolder.value = folderName
+        logger.info("app", "Switched active document root to websites/$folderName (phpEnabled=$phpEnabled)")
 
-        val finalResult = if (currentStatus.state == EngineState.RUNNING) {
-            if (phpEnabled && phpFpmEngine.getStatus().let { it.isSupportedInCurrentBuild && it.state != EngineState.RUNNING }) {
-                phpFpmEngine.start()
-            }
-            nginxEngine.restart()
-        } else {
-            nginxEngine.validate()
+        if ((nginxStatus.state == EngineState.RUNNING || apacheStatus.state == EngineState.RUNNING) &&
+            phpEnabled &&
+            phpFpmEngine.getStatus().let { it.isSupportedInCurrentBuild && it.state != EngineState.RUNNING }
+        ) {
+            phpFpmEngine.start()
+        }
+
+        val finalResult = when {
+            apacheStatus.state == EngineState.RUNNING -> apacheEngine.restart()
+            nginxStatus.state == EngineState.RUNNING -> nginxEngine.restart()
+            _activeWebEngine.value == EngineType.APACHE && apacheStatus.isSupportedInCurrentBuild -> apacheEngine.validate()
+            nginxStatus.isSupportedInCurrentBuild -> nginxEngine.validate()
+            else -> Result.success(Unit)
         }
         refreshStatuses()
         return finalResult
@@ -448,16 +538,29 @@ class ServerCoreManager(
 
     suspend fun saveEditableTextFile(file: File, content: String): Result<Unit> = withContext(Dispatchers.IO) {
         val res = websiteRegistry.writeTextFile(file, content)
-        if (res.isSuccess && file.name == "nginx.conf") {
-            nginxEngine.validate()
+        if (res.isSuccess) {
+            when {
+                file.name == "nginx.conf" -> nginxEngine.validate()
+                file.name == "httpd.conf" || file.parentFile?.name == "vhosts" -> apacheEngine.validate()
+            }
         }
         res
     }
 
     fun getNginxConfFile(): File = File(storageManager.nginxConfigDir, "nginx.conf")
 
+    fun getApacheConfFile(): File = apacheEngine.confFile
+
+    fun getWebsiteVhostFile(folderName: String): File = apacheEngine.getVhostFile(folderName)
+
     suspend fun readNginxLogFile(logName: String): String = withContext(Dispatchers.IO) {
         val file = File(storageManager.getLogDir("nginx"), logName)
+        if (!file.exists()) return@withContext ""
+        runCatching { file.readLines().takeLast(120).joinToString("\n") }.getOrDefault("")
+    }
+
+    suspend fun readApacheLogFile(logName: String): String = withContext(Dispatchers.IO) {
+        val file = File(storageManager.getLogDir("apache"), logName)
         if (!file.exists()) return@withContext ""
         runCatching { file.readLines().takeLast(120).joinToString("\n") }.getOrDefault("")
     }
@@ -468,7 +571,83 @@ class ServerCoreManager(
         runCatching { file.readLines().takeLast(120).joinToString("\n") }.getOrDefault("")
     }
 
+    suspend fun selectWebServerEngine(target: EngineType): Result<Unit> {
+        require(target == EngineType.NGINX || target == EngineType.APACHE) {
+            "Only Nginx or Apache can be selected as the active web server"
+        }
+        val current = _activeWebEngine.value
+        if (current == target) return Result.success(Unit)
+
+        val nginxRunning = nginxEngine.getStatus().state == EngineState.RUNNING
+        val apacheRunning = apacheEngine.getStatus().state == EngineState.RUNNING
+        val wasAnyWebRunning = nginxRunning || apacheRunning
+
+        if (nginxRunning) {
+            val stopRes = nginxEngine.stop()
+            if (stopRes.isFailure) {
+                refreshStatuses()
+                return stopRes
+            }
+        }
+        if (apacheRunning) {
+            val stopRes = apacheEngine.stop()
+            if (stopRes.isFailure) {
+                refreshStatuses()
+                return stopRes
+            }
+        }
+
+        val updatedSettings = _userSettings.value.copy(activeWebEngine = target)
+        withContext(Dispatchers.IO) {
+            websiteRegistry.saveSettings(updatedSettings)
+            val records = websiteRegistry.loadWebsiteRecords()
+            syncApacheVirtualHosts(records)
+        }
+        _userSettings.value = updatedSettings
+        _activeWebEngine.value = target
+        logger.info("app", "Active Web Server switched from ${current.displayName} to ${target.displayName}")
+
+        val startRes = if (wasAnyWebRunning) {
+            val targetSupported = if (target == EngineType.APACHE) {
+                apacheEngine.getStatus().isSupportedInCurrentBuild
+            } else {
+                nginxEngine.getStatus().isSupportedInCurrentBuild
+            }
+            if (targetSupported) {
+                if (target == EngineType.APACHE) startApache() else startNginx()
+            } else {
+                refreshStatuses()
+                stopForegroundServiceIfIdle()
+                Result.success(Unit)
+            }
+        } else {
+            refreshStatuses()
+            Result.success(Unit)
+        }
+        return startRes
+    }
+
+    suspend fun startActiveWebServer(): Result<Unit> =
+        if (_activeWebEngine.value == EngineType.APACHE) startApache() else startNginx()
+
+    suspend fun stopActiveWebServer(): Result<Unit> =
+        if (_activeWebEngine.value == EngineType.APACHE) stopApache() else stopNginx()
+
+    suspend fun restartActiveWebServer(): Result<Unit> =
+        if (_activeWebEngine.value == EngineType.APACHE) restartApache() else restartNginx()
+
+    suspend fun validateActiveWebServerConfig(): Result<Unit> =
+        if (_activeWebEngine.value == EngineType.APACHE) validateApacheConfig() else validateNginxConfig()
+
+    suspend fun verifyActiveWebServerRuntime(): Result<Unit> =
+        if (_activeWebEngine.value == EngineType.APACHE) verifyApacheRuntime() else installOrResetNginxConfig()
+
     suspend fun startNginx(): Result<Unit> {
+        if (apacheEngine.getStatus().state == EngineState.RUNNING) {
+            return Result.failure(
+                IllegalStateException("Apache HTTP Server is currently running on port ${_nginxPort.value}. Stop Apache or switch engine first.")
+            )
+        }
         val activePhp = _websites.value.firstOrNull { it.folderName == _activeWebsiteFolder.value }?.phpEnabled == true
         if (activePhp && phpFpmEngine.getStatus().let { it.isSupportedInCurrentBuild && it.state != EngineState.RUNNING }) {
             phpFpmEngine.start()
@@ -489,7 +668,51 @@ class ServerCoreManager(
     }
 
     suspend fun restartNginx(): Result<Unit> {
+        if (apacheEngine.getStatus().state == EngineState.RUNNING) {
+            return Result.failure(
+                IllegalStateException("Apache HTTP Server is currently running on port ${_nginxPort.value}. Stop Apache first.")
+            )
+        }
         val res = nginxEngine.restart()
+        refreshStatuses()
+        if (res.isSuccess) {
+            startForegroundService()
+        }
+        return res
+    }
+
+    suspend fun startApache(): Result<Unit> {
+        if (nginxEngine.getStatus().state == EngineState.RUNNING) {
+            return Result.failure(
+                IllegalStateException("Nginx is currently running on port ${_nginxPort.value}. Stop Nginx or switch engine first.")
+            )
+        }
+        val anyPhpSite = _websites.value.any { it.phpEnabled }
+        if (anyPhpSite && phpFpmEngine.getStatus().let { it.isSupportedInCurrentBuild && it.state != EngineState.RUNNING }) {
+            phpFpmEngine.start()
+        }
+        val res = apacheEngine.start()
+        refreshStatuses()
+        if (res.isSuccess) {
+            startForegroundService()
+        }
+        return res
+    }
+
+    suspend fun stopApache(): Result<Unit> {
+        val res = apacheEngine.stop()
+        refreshStatuses()
+        stopForegroundServiceIfIdle()
+        return res
+    }
+
+    suspend fun restartApache(): Result<Unit> {
+        if (nginxEngine.getStatus().state == EngineState.RUNNING) {
+            return Result.failure(
+                IllegalStateException("Nginx is currently running on port ${_nginxPort.value}. Stop Nginx first.")
+            )
+        }
+        val res = apacheEngine.restart()
         refreshStatuses()
         if (res.isSuccess) {
             startForegroundService()
@@ -525,13 +748,13 @@ class ServerCoreManager(
     suspend fun startAllServices(): Result<Unit> {
         val fpmStatus = phpFpmEngine.getStatus()
         val fpmRes = if (fpmStatus.isSupportedInCurrentBuild) phpFpmEngine.start() else Result.success(Unit)
-        val nginxRes = nginxEngine.start()
+        val webRes = startActiveWebServer()
         refreshStatuses()
-        if (nginxRes.isSuccess || (fpmStatus.isSupportedInCurrentBuild && fpmRes.isSuccess)) {
+        if (webRes.isSuccess || (fpmStatus.isSupportedInCurrentBuild && fpmRes.isSuccess)) {
             startForegroundService()
         }
         return when {
-            nginxRes.isFailure -> nginxRes
+            webRes.isFailure -> webRes
             fpmRes.isFailure -> fpmRes
             else -> Result.success(Unit)
         }
@@ -539,11 +762,13 @@ class ServerCoreManager(
 
     suspend fun stopAllServices(): Result<Unit> {
         val nginxRes = nginxEngine.stop()
+        val apacheRes = apacheEngine.stop()
         val fpmRes = phpFpmEngine.stop()
         refreshStatuses()
         stopForegroundServiceIfIdle()
         return when {
             nginxRes.isFailure -> nginxRes
+            apacheRes.isFailure -> apacheRes
             fpmRes.isFailure -> fpmRes
             else -> Result.success(Unit)
         }
@@ -564,8 +789,26 @@ class ServerCoreManager(
         return res
     }
 
+    suspend fun validateApacheConfig(): Result<Unit> {
+        val res = apacheEngine.validate()
+        if (res.isSuccess) {
+            logger.info("apache", "Configuration validation (httpd -t) passed")
+        } else {
+            logger.error("apache", "Configuration validation failed: ${res.exceptionOrNull()?.message}")
+        }
+        return res
+    }
+
     suspend fun installOrResetNginxConfig(): Result<Unit> {
         val res = nginxEngine.install()
+        refreshStatuses()
+        return res
+    }
+
+    suspend fun verifyApacheRuntime(): Result<Unit> {
+        val res = apacheEngine.install()
+        _apacheModules.value = apacheEngine.getLoadedModulesSnapshot()
+        _apacheSslReady.value = apacheEngine.hasSslCertificate()
         refreshStatuses()
         return res
     }
@@ -580,6 +823,68 @@ class ServerCoreManager(
             fpmRes.isFailure -> fpmRes
             else -> Result.success(Unit)
         }
+    }
+
+    suspend fun updateApacheSettings(settings: ApacheConfigSettings): Result<Unit> = withContext(Dispatchers.IO) {
+        val sanitized = settings.copy(
+            httpsPort = settings.httpsPort.coerceIn(1024, 65535),
+            maxRequestWorkers = settings.maxRequestWorkers.coerceIn(4, 64)
+        )
+        val configRes = apacheEngine.configureSettings(sanitized)
+        if (configRes.isFailure) return@withContext configRes
+
+        websiteRegistry.saveApacheSettings(sanitized)
+        _apacheSettings.value = sanitized
+        val records = websiteRegistry.loadWebsiteRecords()
+        syncApacheVirtualHosts(records)
+
+        val wasApacheRunning = apacheEngine.getStatus().state == EngineState.RUNNING
+        val apacheSupported = apacheEngine.getStatus().isSupportedInCurrentBuild
+        val finalRes = when {
+            wasApacheRunning -> apacheEngine.restart()
+            apacheSupported -> apacheEngine.validate()
+            else -> Result.success(Unit)
+        }
+        if (finalRes.isSuccess) {
+            logger.info("apache", "Saved httpd.conf settings (https=${sanitized.httpsEnabled}, htaccess=${sanitized.allowHtaccess}, rewrite=${sanitized.enableRewrite})")
+        } else {
+            logger.error("apache", "Apache config apply failed: ${finalRes.exceptionOrNull()?.message}")
+        }
+        refreshStatuses()
+        finalRes
+    }
+
+    suspend fun generateApacheSelfSignedCert(): Result<Unit> = withContext(Dispatchers.IO) {
+        val res = runCatching {
+            storageManager.ensureDirectoryLayout().getOrThrow()
+            val phpStatus = phpCliEngine.getStatus()
+            require(phpStatus.isSupportedInCurrentBuild) {
+                "PHP CLI runtime is required to generate an offline RSA/X.509 SSL certificate."
+            }
+            val scriptFile = File(storageManager.phpTempDir, "gen_apache_ssl.php")
+            scriptFile.writeText(
+                ApacheConfigGenerator.generateSelfSignedCertPhpScript(
+                    certFile = apacheEngine.sslCertFile,
+                    keyFile = apacheEngine.sslKeyFile
+                )
+            )
+            try {
+                val execRes = phpCliEngine.runCliCommand(arrayOf(scriptFile.absolutePath)).getOrThrow()
+                if (execRes.exitCode != 0 || !apacheEngine.hasSslCertificate()) {
+                    error("Certificate generation failed: ${(execRes.stderr + "\n" + execRes.stdout).trim()}")
+                }
+            } finally {
+                scriptFile.delete()
+            }
+            val records = websiteRegistry.loadWebsiteRecords()
+            syncApacheVirtualHosts(records)
+            logger.info("apache", "Generated offline self-signed SSL certificate at ${apacheEngine.sslCertFile.absolutePath}")
+        }
+        if (res.isSuccess && apacheEngine.getStatus().state == EngineState.RUNNING) {
+            apacheEngine.restart()
+        }
+        refreshStatuses()
+        res
     }
 
     suspend fun updatePhpIniSettings(settings: PhpIniSettings): Result<Unit> = withContext(Dispatchers.IO) {
@@ -641,21 +946,23 @@ class ServerCoreManager(
     }
 
     suspend fun updateNginxNetworkConfig(port: Int, allowLan: Boolean): Result<Unit> {
-        val current = nginxEngine.getStatus()
-        if (current.state == EngineState.RUNNING) {
-            return Result.failure(IllegalStateException("Stop Nginx before changing port or LAN binding"))
+        if (nginxEngine.getStatus().state == EngineState.RUNNING ||
+            apacheEngine.getStatus().state == EngineState.RUNNING
+        ) {
+            return Result.failure(IllegalStateException("Stop running web server before changing port or LAN binding"))
         }
-        val res = nginxEngine.configureEndpoint(port, allowLan)
-        if (res.isSuccess) {
+        val nginxRes = nginxEngine.configureEndpoint(port, allowLan)
+        val apacheRes = apacheEngine.configureEndpoint(port, allowLan)
+        if (nginxRes.isSuccess && apacheRes.isSuccess) {
             val updated = _userSettings.value.copy(nginxPort = port, allowLan = allowLan)
             websiteRegistry.saveSettings(updated)
             _userSettings.value = updated
             _nginxPort.value = port
             _allowLanAccess.value = allowLan
-            logger.info("app", "Updated Nginx endpoint to ${if (allowLan) "0.0.0.0" else "127.0.0.1"}:$port")
+            logger.info("app", "Updated HTTP endpoint to ${if (allowLan) "0.0.0.0" else "127.0.0.1"}:$port")
         }
         refreshStatuses()
-        return res
+        return if (nginxRes.isFailure) nginxRes else apacheRes
     }
 
     suspend fun updateAppearance(themeMode: AppThemeMode, language: AppLanguage): Result<Unit> = withContext(Dispatchers.IO) {
@@ -691,6 +998,9 @@ class ServerCoreManager(
         runCatching {
             storageManager.nginxTempDir.walkTopDown()
                 .filter { it.isFile && it.name != "nginx.pid" }
+                .forEach { it.delete() }
+            storageManager.apacheTempDir.walkTopDown()
+                .filter { it.isFile && it.name != "httpd.pid" }
                 .forEach { it.delete() }
             storageManager.phpTempDir.walkTopDown()
                 .filter { it.isFile && it.name != "php-fpm.pid" && it.name != "php-fpm.sock" }
@@ -756,9 +1066,10 @@ class ServerCoreManager(
 
         // 4. Port Availability / Active Binding Test
         val nginxStatus = nginxEngine.getStatus()
+        val apacheStatus = apacheEngine.getStatus()
         val port = _nginxPort.value
         val host = if (_allowLanAccess.value) "0.0.0.0" else "127.0.0.1"
-        val portOk = if (nginxStatus.state == EngineState.RUNNING) {
+        val portOk = if (nginxStatus.state == EngineState.RUNNING || apacheStatus.state == EngineState.RUNNING) {
             true
         } else {
             PortChecker.isPortAvailable(host, port)
@@ -769,6 +1080,7 @@ class ServerCoreManager(
                 passed = portOk,
                 detail = when {
                     nginxStatus.state == EngineState.RUNNING -> "Actively bound by A10 Nginx (PID ${nginxStatus.pid})"
+                    apacheStatus.state == EngineState.RUNNING -> "Actively bound by A10 Apache (PID ${apacheStatus.pid})"
                     portOk -> "Port $port is free and ready to bind"
                     else -> "Port $port is occupied by another process"
                 },
@@ -800,6 +1112,22 @@ class ServerCoreManager(
             )
         )
 
+        // 7. Apache HTTP Server & Virtual Hosts Test
+        val apacheBin = storageManager.getNativeLibraryFile("liba10_apache.so")
+        val apacheConfOk = apacheEngine.validate().isSuccess
+        results.add(
+            DiagnosticCheckResult(
+                name = "Apache HTTP Server & Virtual Hosts (httpd -t)",
+                passed = apacheBin.exists() && apacheBin.canExecute() && apacheConfOk,
+                detail = if (apacheBin.exists() && apacheConfOk) {
+                    "liba10_apache.so executable & httpd.conf valid (${_apacheModules.value.size} static modules)"
+                } else {
+                    "Binary exists=${apacheBin.exists()}, configValid=$apacheConfOk"
+                },
+                suggestion = if (apacheConfOk) null else "Build/stage liba10_apache.so via CI or Settings -> Verify Apache."
+            )
+        )
+
         _diagnostics.value = results
         logger.info("app", "Executed diagnostic suite (${results.count { it.passed }}/${results.size} checks passed)")
         results
@@ -813,38 +1141,48 @@ class ServerCoreManager(
 
     suspend fun stopAllEngines() {
         nginxEngine.stop()
+        apacheEngine.stop()
         phpFpmEngine.stop()
         refreshStatuses()
         context.stopService(Intent(context, A10ServerForegroundService::class.java))
     }
 
+    private fun syncApacheVirtualHosts(records: List<PersistedWebsiteRecord>) {
+        val mapped = mapRecordsToLocalWebsites(records, _activeWebsiteFolder.value, _nginxPort.value)
+        apacheEngine.configureVirtualHosts(mapped, _activeWebsiteFolder.value, phpFpmEngine.socketFile)
+    }
+
+    private fun mapRecordsToLocalWebsites(
+        records: List<PersistedWebsiteRecord>,
+        activeFolder: String,
+        port: Int
+    ): List<LocalWebsite> = records.mapNotNull { rec ->
+        val dir = File(storageManager.websitesDir, rec.folderName)
+        if (!dir.exists()) return@mapNotNull null
+        val files = dir.listFiles()?.sortedBy { it.name }.orEmpty()
+        LocalWebsite(
+            id = rec.id,
+            name = rec.name,
+            folderName = rec.folderName,
+            directory = dir,
+            domainName = rec.domainName,
+            safTreeUri = rec.safTreeUri,
+            safDisplayPath = rec.safDisplayPath,
+            port = port,
+            engine = _activeWebEngine.value,
+            phpEnabled = rec.phpEnabled,
+            httpsEnabled = rec.httpsEnabled,
+            fileCount = files.size,
+            fileNamesPreview = files.take(15).map { it.name },
+            isActiveRoot = rec.folderName == activeFolder,
+            lastSyncedAt = rec.lastSyncedAt
+        )
+    }.sortedWith(compareBy<LocalWebsite> { it.folderName != "default" }.thenBy { it.name.lowercase(Locale.US) })
+
     private fun refreshWebsitesAndMetrics() {
-        val activeFolder = nginxEngine.getActiveWebsiteFolder()
-        _activeWebsiteFolder.value = activeFolder
-
+        val activeFolder = _activeWebsiteFolder.value
         val records = websiteRegistry.loadWebsiteRecords()
-        val mapped = records.mapNotNull { rec ->
-            val dir = File(storageManager.websitesDir, rec.folderName)
-            if (!dir.exists()) return@mapNotNull null
-            val files = dir.listFiles()?.sortedBy { it.name }.orEmpty()
-            LocalWebsite(
-                id = rec.id,
-                name = rec.name,
-                folderName = rec.folderName,
-                directory = dir,
-                safTreeUri = rec.safTreeUri,
-                safDisplayPath = rec.safDisplayPath,
-                port = _nginxPort.value,
-                engine = rec.engine,
-                phpEnabled = rec.phpEnabled,
-                fileCount = files.size,
-                fileNamesPreview = files.take(15).map { it.name },
-                isActiveRoot = rec.folderName == activeFolder,
-                lastSyncedAt = rec.lastSyncedAt
-            )
-        }.sortedWith(compareBy<LocalWebsite> { it.folderName != "default" }.thenBy { it.name.lowercase(Locale.US) })
-
-        _websites.value = mapped
+        _websites.value = mapRecordsToLocalWebsites(records, activeFolder, _nginxPort.value)
         _deviceMetrics.value = collectDeviceMetrics()
     }
 

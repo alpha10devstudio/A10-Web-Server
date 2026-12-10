@@ -70,7 +70,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alpha10.webserver.domain.model.ApacheConfigSettings
 import com.alpha10.webserver.domain.model.EngineState
+import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalFileEntry
 import com.alpha10.webserver.domain.model.LocalWebsite
 import com.alpha10.webserver.presentation.components.A10FeedbackBanner
@@ -102,26 +104,33 @@ enum class WebsiteDetailTab(val label: String) {
 fun WebsiteDetailsScreen(
     website: LocalWebsite,
     initialTab: WebsiteDetailTab,
-    nginxState: EngineState,
+    activeWebEngine: EngineType,
+    activeWebState: EngineState,
     phpFpmState: EngineState,
     phpCliState: EngineState,
     phpVersion: String?,
     phpExtensions: List<String>,
+    apacheSettings: ApacheConfigSettings,
+    apacheModules: List<String>,
+    apacheSslReady: Boolean,
     nginxPort: Int,
     allowLan: Boolean,
     lanAddresses: List<String>,
     nginxConfFile: File,
+    apacheConfFile: File,
+    websiteVhostFile: File,
     uiState: DashboardUiState,
     onBack: () -> Unit,
-    onStartNginx: () -> Unit,
-    onStopNginx: () -> Unit,
-    onRestartNginx: () -> Unit,
+    onStartActiveWebServer: () -> Unit,
+    onStopActiveWebServer: () -> Unit,
+    onRestartActiveWebServer: () -> Unit,
     onStartPhpFpm: () -> Unit,
     onStopPhpFpm: () -> Unit,
     onToggleWebsitePhp: (String, Boolean) -> Unit,
+    onUpdateDomainName: (String, String) -> Unit,
     onCreateSampleInfoPhp: (String) -> Unit,
     onActivateSite: (String) -> Unit,
-    onValidateNginx: () -> Unit,
+    onValidateActiveWebServer: () -> Unit,
     onSyncFromSaf: (String) -> Unit,
     onPickSafRootForSite: (String) -> Unit,
     onRenameWebsite: (String, String) -> Unit,
@@ -133,9 +142,11 @@ fun WebsiteDetailsScreen(
     onRenameFile: suspend (File, String) -> Result<File>,
     onDeleteFile: suspend (File) -> Result<Unit>,
     onReadNginxLog: suspend (String) -> String,
+    onReadApacheLog: suspend (String) -> String,
     onReadPhpLog: suspend (String) -> String,
     onOpenFileEditor: (File) -> Unit,
     onOpenGlobalPhpSettings: () -> Unit,
+    onOpenGlobalApacheSettings: () -> Unit,
     onNotify: (String, Boolean) -> Unit,
     onDismissBanner: () -> Unit
 ) {
@@ -148,15 +159,20 @@ fun WebsiteDetailsScreen(
     var dirEntries by remember { mutableStateOf<List<LocalFileEntry>>(emptyList()) }
     var accessLogText by remember { mutableStateOf("") }
     var errorLogText by remember { mutableStateOf("") }
+    var apacheAccessLogText by remember { mutableStateOf("") }
+    var apacheErrorLogText by remember { mutableStateOf("") }
     var fpmErrorLogText by remember { mutableStateOf("") }
     var phpErrorLogText by remember { mutableStateOf("") }
-    var selectedLogKind by remember { mutableStateOf("access") }
+    var selectedLogKind by remember(activeWebEngine) {
+        mutableStateOf(if (activeWebEngine == EngineType.APACHE) "apache_access" else "access")
+    }
 
     var showNewFileDialog by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var renameTargetEntry by remember { mutableStateOf<LocalFileEntry?>(null) }
     var deleteTargetEntry by remember { mutableStateOf<LocalFileEntry?>(null) }
     var showRenameSiteDialog by remember { mutableStateOf(false) }
+    var showEditDomainDialog by remember { mutableStateOf(false) }
     var showRemoveSiteDialog by remember { mutableStateOf(false) }
     var showDeleteFilesDialog by remember { mutableStateOf(false) }
     var dialogTextInput by remember { mutableStateOf("") }
@@ -177,14 +193,20 @@ fun WebsiteDetailsScreen(
         } else if (selectedTab == WebsiteDetailTab.LOGS) {
             accessLogText = onReadNginxLog("access.log")
             errorLogText = onReadNginxLog("error.log")
+            apacheAccessLogText = onReadApacheLog("access.log")
+            apacheErrorLogText = onReadApacheLog("error.log")
             fpmErrorLogText = onReadPhpLog("php-fpm-error.log")
             phpErrorLogText = onReadPhpLog("php-error.log")
         }
     }
 
-    val isServingThisSite = nginxState == EngineState.RUNNING && website.isActiveRoot
+    val isApache = activeWebEngine == EngineType.APACHE
+    val isServingThisSite = activeWebState == EngineState.RUNNING && website.isActiveRoot
     val localIpUrl = "http://127.0.0.1:$nginxPort"
-    val localhostUrl = "http://localhost:$nginxPort"
+    val localhostUrl = "http://${website.domainName}:$nginxPort"
+    val httpsUrl = if (isApache && apacheSettings.httpsEnabled && apacheSslReady) {
+        "https://127.0.0.1:${apacheSettings.httpsPort}"
+    } else null
     val lanUrl = if (allowLan && lanAddresses.isNotEmpty()) {
         "http://${lanAddresses.first()}:$nginxPort"
     } else null
@@ -285,7 +307,7 @@ fun WebsiteDetailsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Server Endpoint", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
+                            Text("Server Endpoint (${activeWebEngine.displayName})", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
 
                             ClickableAddressLine(
                                 label = "Local IP",
@@ -299,7 +321,7 @@ fun WebsiteDetailsScreen(
                             )
 
                             ClickableAddressLine(
-                                label = "Localhost",
+                                label = "VirtualHost Domain",
                                 url = localhostUrl,
                                 enabled = isServingThisSite,
                                 onOpen = { runCatching { uriHandler.openUri(localhostUrl) } },
@@ -308,6 +330,19 @@ fun WebsiteDetailsScreen(
                                     onNotify("Copied $localhostUrl", false)
                                 }
                             )
+
+                            if (httpsUrl != null) {
+                                ClickableAddressLine(
+                                    label = "Apache HTTPS (Self-Signed)",
+                                    url = httpsUrl,
+                                    enabled = isServingThisSite,
+                                    onOpen = { runCatching { uriHandler.openUri(httpsUrl) } },
+                                    onCopy = {
+                                        clipboard.setText(AnnotatedString(httpsUrl))
+                                        onNotify("Copied $httpsUrl", false)
+                                    }
+                                )
+                            }
 
                             if (lanUrl != null) {
                                 ClickableAddressLine(
@@ -338,7 +373,7 @@ fun WebsiteDetailsScreen(
                                     }
                                 } else {
                                     Button(
-                                        onClick = if (isServingThisSite) onStopNginx else onStartNginx,
+                                        onClick = if (isServingThisSite) onStopActiveWebServer else onStartActiveWebServer,
                                         enabled = !uiState.isBusy,
                                         shape = RoundedCornerShape(10.dp),
                                         colors = ButtonDefaults.buttonColors(
@@ -355,7 +390,7 @@ fun WebsiteDetailsScreen(
                                         Text(if (isServingThisSite) "Stop Website" else "Start Website", fontSize = 12.sp)
                                     }
                                     OutlinedButton(
-                                        onClick = onRestartNginx,
+                                        onClick = onRestartActiveWebServer,
                                         enabled = isServingThisSite && !uiState.isBusy,
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, A10SurfaceBorder),
@@ -566,31 +601,122 @@ fun WebsiteDetailsScreen(
                     ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Web Server Configuration", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
-                            ConfigRow("Engine", "Nginx (Primary Phase 01) — Apache planned Phase 03")
+                            ConfigRow(
+                                "Active HTTP Engine",
+                                if (isApache) "Apache HTTP Server 2.4.62 (mod_proxy_fcgi)" else "Nginx 1.26.2 (FastCGI)"
+                            )
                             ConfigRow("HTTP Port", "$nginxPort")
+                            if (isApache && apacheSettings.httpsEnabled) {
+                                ConfigRow("HTTPS Port", "${apacheSettings.httpsPort} (${if (apacheSslReady) "Cert Ready" else "Cert Not Generated"})")
+                            }
+                            ConfigRow("VirtualHost Domain", website.domainName)
                             ConfigRow("Document Root", website.directory.absolutePath)
-                            ConfigRow("Config File", nginxConfFile.absolutePath)
+                            ConfigRow(
+                                "Main Config File",
+                                if (isApache) apacheConfFile.absolutePath else nginxConfFile.absolutePath
+                            )
+                            if (isApache) {
+                                ConfigRow("VirtualHost File", websiteVhostFile.absolutePath)
+                            }
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { onOpenFileEditor(nginxConfFile) },
+                                    onClick = { onOpenFileEditor(if (isApache) apacheConfFile else nginxConfFile) },
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Edit nginx.conf", fontSize = 12.sp)
+                                    Text(if (isApache) "Edit httpd.conf" else "Edit nginx.conf", fontSize = 12.sp)
                                 }
                                 OutlinedButton(
-                                    onClick = onValidateNginx,
+                                    onClick = onValidateActiveWebServer,
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, A10SurfaceBorder),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Validate (nginx -t)", fontSize = 12.sp)
+                                    Text(if (isApache) "Test (httpd -t)" else "Test (nginx -t)", fontSize = 12.sp)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        dialogTextInput = website.domainName
+                                        showEditDomainDialog = true
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, A10SurfaceBorder),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Edit Domain", fontSize = 12.sp)
+                                }
+                                if (isApache) {
+                                    OutlinedButton(
+                                        onClick = { onOpenFileEditor(websiteVhostFile) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, A10SurfaceBorder),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Edit VirtualHost", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                            if (isApache) {
+                                OutlinedButton(
+                                    onClick = onOpenGlobalApacheSettings,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, A10SurfaceBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Apache Settings (.htaccess, Rewrite, SSL)", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isApache) {
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
+                            border = BorderStroke(1.dp, A10SurfaceBorder),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Compiled Apache Modules", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
+                                if (apacheModules.isEmpty()) {
+                                    Text(
+                                        text = "No module list loaded yet. Verify Apache runtime in Settings or Console to run httpd -M.",
+                                        fontSize = 12.sp,
+                                        color = A10TextSecondary
+                                    )
+                                } else {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        apacheModules.forEach { mod ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(A10SurfaceElevated)
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = mod,
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = Color(0xFF93C5FD)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -631,7 +757,7 @@ fun WebsiteDetailsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Enable PHP for '${website.name}'", color = A10TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                    Text("Routes .php requests through Nginx -> PHP-FPM Unix socket", color = A10TextSecondary, fontSize = 11.sp)
+                                    Text("Routes .php requests through ${activeWebEngine.displayName} -> PHP-FPM Unix socket", color = A10TextSecondary, fontSize = 11.sp)
                                 }
                                 Switch(
                                     checked = website.phpEnabled,
@@ -759,6 +885,16 @@ fun WebsiteDetailsScreen(
                             label = { Text("Nginx Error") }
                         )
                         FilterChip(
+                            selected = selectedLogKind == "apache_access",
+                            onClick = { selectedLogKind = "apache_access" },
+                            label = { Text("Apache Access") }
+                        )
+                        FilterChip(
+                            selected = selectedLogKind == "apache_error",
+                            onClick = { selectedLogKind = "apache_error" },
+                            label = { Text("Apache Error") }
+                        )
+                        FilterChip(
                             selected = selectedLogKind == "php_fpm",
                             onClick = { selectedLogKind = "php_fpm" },
                             label = { Text("PHP-FPM Log") }
@@ -774,6 +910,8 @@ fun WebsiteDetailsScreen(
                     val body = when (selectedLogKind) {
                         "access" -> accessLogText
                         "error" -> errorLogText
+                        "apache_access" -> apacheAccessLogText
+                        "apache_error" -> apacheErrorLogText
                         "php_fpm" -> fpmErrorLogText
                         else -> phpErrorLogText
                     }
@@ -815,6 +953,18 @@ fun WebsiteDetailsScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("Rename Website")
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    dialogTextInput = website.domainName
+                                    showEditDomainDialog = true
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, A10SurfaceBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Edit VirtualHost Domain (${website.domainName})")
                             }
 
                             OutlinedButton(
@@ -959,6 +1109,21 @@ fun WebsiteDetailsScreen(
                 onRenameWebsite(website.id, dialogTextInput.trim())
             },
             onDismiss = { showRenameSiteDialog = false }
+        )
+    }
+
+    if (showEditDomainDialog) {
+        SingleTextPromptDialog(
+            title = "VirtualHost ServerName",
+            label = "Domain (e.g. mysite.localhost)",
+            value = dialogTextInput,
+            onValueChange = { dialogTextInput = it },
+            confirmLabel = "Save",
+            onConfirm = {
+                showEditDomainDialog = false
+                onUpdateDomainName(website.id, dialogTextInput.trim())
+            },
+            onDismiss = { showEditDomainDialog = false }
         )
     }
 

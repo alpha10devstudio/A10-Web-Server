@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.alpha10.webserver.application.manager.ServerCoreManager
+import com.alpha10.webserver.domain.model.ApacheConfigSettings
 import com.alpha10.webserver.domain.model.AppLanguage
 import com.alpha10.webserver.domain.model.AppThemeMode
 import com.alpha10.webserver.domain.model.DeviceMetrics
@@ -37,6 +38,7 @@ class DashboardViewModel(
 
     val engineStatuses: StateFlow<Map<EngineType, EngineStatus>> = coreManager.engineStatuses
     val userSettings: StateFlow<AppUserSettings> = coreManager.userSettings
+    val activeWebEngine: StateFlow<EngineType> = coreManager.activeWebEngine
     val nginxPort: StateFlow<Int> = coreManager.nginxPort
     val allowLanAccess: StateFlow<Boolean> = coreManager.allowLanAccess
     val lanAddresses: StateFlow<List<String>> = coreManager.lanAddresses
@@ -47,6 +49,9 @@ class DashboardViewModel(
     val diagnostics: StateFlow<List<DiagnosticCheckResult>> = coreManager.diagnostics
     val phpIniSettings: StateFlow<PhpIniSettings> = coreManager.phpIniSettings
     val phpExtensions: StateFlow<List<String>> = coreManager.phpExtensions
+    val apacheSettings: StateFlow<ApacheConfigSettings> = coreManager.apacheSettings
+    val apacheModules: StateFlow<List<String>> = coreManager.apacheModules
+    val apacheSslReady: StateFlow<Boolean> = coreManager.apacheSslReady
 
     private val _uiState = MutableStateFlow(DashboardUiState())
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -63,9 +68,41 @@ class DashboardViewModel(
     val nginxConfFile: File
         get() = coreManager.getNginxConfFile()
 
+    val apacheConfFile: File
+        get() = coreManager.getApacheConfFile()
+
+    fun getWebsiteVhostFile(folderName: String): File = coreManager.getWebsiteVhostFile(folderName)
+
     fun refresh() = launchAction("Refreshed server status") {
         coreManager.refreshStatuses()
         Result.success(Unit)
+    }
+
+    fun selectWebServerEngine(engineType: EngineType) =
+        launchAction("Active web engine set to ${engineType.displayName}") {
+            coreManager.selectWebServerEngine(engineType)
+        }
+
+    fun startActiveWebServer() = launchAction("Started ${activeWebEngine.value.displayName}") {
+        coreManager.startActiveWebServer()
+    }
+
+    fun stopActiveWebServer() = launchAction("Stopped ${activeWebEngine.value.displayName}") {
+        coreManager.stopActiveWebServer()
+    }
+
+    fun restartActiveWebServer() = launchAction("Restarted ${activeWebEngine.value.displayName}") {
+        coreManager.restartActiveWebServer()
+    }
+
+    fun validateActiveWebServer() = launchAction(
+        if (activeWebEngine.value == EngineType.APACHE) "httpd -t validation passed" else "nginx -t validation passed"
+    ) {
+        coreManager.validateActiveWebServerConfig()
+    }
+
+    fun verifyActiveWebServer() = launchAction("${activeWebEngine.value.displayName} runtime verified") {
+        coreManager.verifyActiveWebServerRuntime()
     }
 
     fun startNginx() = launchAction("Nginx started") {
@@ -80,6 +117,18 @@ class DashboardViewModel(
         coreManager.restartNginx()
     }
 
+    fun startApache() = launchAction("Apache HTTP Server started") {
+        coreManager.startApache()
+    }
+
+    fun stopApache() = launchAction("Apache HTTP Server stopped") {
+        coreManager.stopApache()
+    }
+
+    fun restartApache() = launchAction("Apache HTTP Server restarted") {
+        coreManager.restartApache()
+    }
+
     fun startPhpFpm() = launchAction("PHP-FPM started") {
         coreManager.startPhpFpm()
     }
@@ -92,7 +141,7 @@ class DashboardViewModel(
         coreManager.restartPhpFpm()
     }
 
-    fun startAllServices() = launchAction("All installed services started") {
+    fun startAllServices() = launchAction("All active services started") {
         coreManager.startAllServices()
     }
 
@@ -108,16 +157,32 @@ class DashboardViewModel(
         coreManager.validateNginxConfig()
     }
 
+    fun validateApache() = launchAction("httpd -t validation passed") {
+        coreManager.validateApacheConfig()
+    }
+
     fun installOrVerifyNginx() = launchAction("Nginx runtime verified") {
         coreManager.installOrResetNginxConfig()
+    }
+
+    fun verifyApacheRuntime() = launchAction("Apache HTTP Server verified") {
+        coreManager.verifyApacheRuntime()
     }
 
     fun verifyPhpRuntimes() = launchAction("PHP 8.3 CLI & FPM verified") {
         coreManager.verifyPhpRuntimes()
     }
 
-    fun updateNginxEndpoint(port: Int, allowLan: Boolean) = launchAction("Updated Nginx network settings") {
+    fun updateNginxEndpoint(port: Int, allowLan: Boolean) = launchAction("Updated HTTP network settings") {
         coreManager.updateNginxNetworkConfig(port, allowLan)
+    }
+
+    fun updateApacheSettings(settings: ApacheConfigSettings) = launchAction("Saved & applied httpd.conf settings") {
+        coreManager.updateApacheSettings(settings)
+    }
+
+    fun generateApacheSelfSignedCert() = launchAction("Generated offline SSL certificate for Apache") {
+        coreManager.generateApacheSelfSignedCert()
     }
 
     fun updatePhpIniSettings(settings: PhpIniSettings) = launchAction("Saved & applied php.ini settings") {
@@ -134,6 +199,10 @@ class DashboardViewModel(
         if (enabled) "PHP enabled for website" else "PHP disabled for website"
     ) {
         coreManager.setWebsitePhpEnabled(siteId, enabled)
+    }
+
+    fun updateWebsiteDomainName(siteId: String, domainName: String) = launchAction("Updated VirtualHost domain") {
+        coreManager.updateWebsiteDomainName(siteId, domainName)
     }
 
     fun createSampleInfoPhp(siteId: String) = launchAction("Created info.php in website root") {
@@ -210,6 +279,7 @@ class DashboardViewModel(
     suspend fun readEditableTextFile(file: File): Result<String> = coreManager.readEditableTextFile(file)
     suspend fun saveEditableTextFile(file: File, content: String): Result<Unit> = coreManager.saveEditableTextFile(file, content)
     suspend fun readNginxLogFile(logName: String): String = coreManager.readNginxLogFile(logName)
+    suspend fun readApacheLogFile(logName: String): String = coreManager.readApacheLogFile(logName)
     suspend fun readPhpLogFile(logName: String): String = coreManager.readPhpLogFile(logName)
     suspend fun runPhpCliCommand(commandLine: String): Result<String> = coreManager.runPhpCliCommand(commandLine)
 

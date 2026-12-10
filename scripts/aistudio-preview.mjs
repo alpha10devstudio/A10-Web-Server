@@ -21,7 +21,7 @@ const html = `<!doctype html>
   <div class="box">
     <h1>A10 Web Server (Android Project)</h1>
     <p><strong>Alpha 10 Dev Studio</strong> &bull; Package ID: <code>com.alpha10.webserver</code></p>
-    <p>This repository contains the native Android (Kotlin + Jetpack Compose + NDK/CMake) project and GitHub Actions workflows (<code>.github/workflows/android-build.yml</code>, <code>.github/workflows/nginx-build.yml</code>).</p>
+    <p>This repository contains the native Android (Kotlin + Jetpack Compose + NDK/CMake) project and GitHub Actions workflows (<code>android-build.yml</code>, <code>nginx-build.yml</code>, <code>php-build.yml</code>, <code>apache-build.yml</code>).</p>
     <p>Native binaries and APKs are compiled on GitHub Actions, not inside the AI Studio browser preview container.</p>
   </div>
 </body>
@@ -35,3 +35,10 @@ const server = http.createServer((req, res) => {
 server.listen(port, host, () => {
   console.log(`A10 Web Server preview info listening on http://${host}:${port}`);
 });
+
+const shutdown = () => {
+  server.close(() => process.exit(0));
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
