@@ -221,33 +221,37 @@ if [[ ! -f "${STAGE_DIR}/lib/libapr-1.a" ]]; then
       --enable-nonportable-atomics=yes
 
   # Build tools/gen_test_char with the host C compiler to avoid Exec format error during cross-compile
-  gcc -O2 tools/gen_test_char.c -o tools/gen_test_char
+  gcc -O2 -Iinclude tools/gen_test_char.c -o tools/gen_test_char
   mkdir -p include/private
   ./tools/gen_test_char > include/private/apr_escape_test_char.h
   python3 - <<'PYEOF'
 from pathlib import Path
-import re
+
+def neutralize_targets(text: str, targets: tuple[str, ...]) -> str:
+    out = []
+    skip_recipe = False
+    for line in text.splitlines(keepends=True):
+        if skip_recipe:
+            if line.startswith("\t"):
+                continue
+            skip_recipe = False
+        if any(line.startswith(f"{t}:") for t in targets):
+            target_name = line.split(":", 1)[0]
+            out.append(f"{target_name}:\n\t@true\n")
+            skip_recipe = True
+        else:
+            out.append(line)
+    return "".join(out)
 
 mk = Path("Makefile")
-src = mk.read_text()
-# Prevent cross-make from rebuilding tools/gen_test_char or re-running it with target arch
-src = re.sub(
-    r"tools/gen_test_char@EXEEXT@:.*?(?=\n[a-zA-Z0-9_/.$-]+:|\Z)",
-    "tools/gen_test_char@EXEEXT@:\n\t@true\n\n",
-    src,
-    flags=re.S
-)
-src = re.sub(
-    r"tools/gen_test_char:.*?(?=\n\n|\n[a-zA-Z0-9_/.$-]+:|\Z)",
-    "tools/gen_test_char:\n\t@true\n",
-    src,
-    flags=re.S
-)
+src = neutralize_targets(mk.read_text(), ("tools/gen_test_char@EXEEXT@", "tools/gen_test_char"))
 src = src.replace("-lpthread", "").replace("-lrt", "").replace("-lcrypt", "")
 mk.write_text(src)
 PYEOF
 
-  touch tools/gen_test_char include/private/apr_escape_test_char.h
+  touch tools/gen_test_char
+  sleep 1
+  touch include/private/apr_escape_test_char.h
   make -j"${CPUS}"
   make install
 
@@ -351,29 +355,33 @@ STATIC_MODS="access_compat alias auth_basic authn_core authn_file authz_core aut
   --enable-modules=none \
   --enable-mods-static="${STATIC_MODS}"
 
-# Pre-build server/gen_test_char using host gcc so make does not execute an arm64 ELF on x86_64
-gcc -O2 server/gen_test_char.c -o server/gen_test_char
+# Pre-build server/gen_test_char using host gcc with staged APR headers so make does not execute an arm64 ELF on x86_64
+APR_INCLUDES="$("${STAGE_DIR}/bin/apr-1-config" --includes)"
+APU_INCLUDES="$("${STAGE_DIR}/bin/apu-1-config" --includes)"
+gcc -O2 ${APR_INCLUDES} ${APU_INCLUDES} -I"${STAGE_DIR}/include" server/gen_test_char.c -o server/gen_test_char
 ./server/gen_test_char > server/test_char.h
 
 python3 - <<'PYEOF'
 from pathlib import Path
-import re
+
+def neutralize_targets(text: str, targets: tuple[str, ...]) -> str:
+    out = []
+    skip_recipe = False
+    for line in text.splitlines(keepends=True):
+        if skip_recipe:
+            if line.startswith("\t"):
+                continue
+            skip_recipe = False
+        if any(line.startswith(f"{t}:") or line.startswith(f"{t}$(EXEEXT):") for t in targets):
+            target_name = line.split(":", 1)[0]
+            out.append(f"{target_name}:\n\t@true\n")
+            skip_recipe = True
+        else:
+            out.append(line)
+    return "".join(out)
 
 server_mk = Path("server/Makefile")
-src = server_mk.read_text()
-src = re.sub(
-    r"gen_test_char:.*?(?=\n\n|\ntest_char\.h:|\Z)",
-    "gen_test_char:\n\t@true\n",
-    src,
-    flags=re.S
-)
-src = re.sub(
-    r"test_char\.h:.*?(?=\n\n|\n[a-zA-Z0-9_/.$-]+:|\Z)",
-    "test_char.h:\n\t@true\n",
-    src,
-    flags=re.S
-)
-server_mk.write_text(src)
+server_mk.write_text(neutralize_targets(server_mk.read_text(), ("gen_test_char", "test_char.h")))
 
 for path_str in ["build/config_vars.mk", "Makefile", "server/Makefile"]:
     p = Path(path_str)
@@ -383,7 +391,9 @@ for path_str in ["build/config_vars.mk", "Makefile", "server/Makefile"]:
         p.write_text(txt)
 PYEOF
 
-touch server/gen_test_char server/test_char.h
+touch server/gen_test_char
+sleep 1
+touch server/test_char.h
 
 make -j"${CPUS}" httpd
 
