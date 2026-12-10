@@ -388,6 +388,17 @@ for path_str in ["build/config_vars.mk", "Makefile", "server/Makefile"]:
     if p.exists():
         txt = p.read_text()
         txt = txt.replace("-lpthread", "").replace("-lrt", "").replace("-lcrypt", "")
+        if path_str == "Makefile":
+            # Build os, server, and modules without support CLI binaries (htpasswd/ab/etc.)
+            lines = []
+            for line in txt.splitlines(keepends=True):
+                if line.startswith("SUBDIRS") and "=" in line:
+                    lhs, rhs = line.split("=", 1)
+                    parts = [w for w in rhs.split() if w != "support"]
+                    lines.append(f"{lhs}= {' '.join(parts)}\n")
+                else:
+                    lines.append(line)
+            txt = "".join(lines)
         p.write_text(txt)
 PYEOF
 
@@ -395,7 +406,7 @@ touch server/gen_test_char
 sleep 1
 touch server/test_char.h
 
-make -j"${CPUS}" httpd
+make -j"${CPUS}"
 
 if [[ ! -f "httpd" ]]; then
   echo "ERROR: Expected Apache httpd binary was not produced." >&2
