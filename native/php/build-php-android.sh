@@ -296,7 +296,7 @@ export NM="${NM}"
 export CFLAGS="-fPIC -fPIE -O2 -I${STAGE_DIR}/include -Wno-unused-command-line-argument"
 export CXXFLAGS="-fPIC -fPIE -O2 -I${STAGE_DIR}/include"
 export CPPFLAGS="-I${STAGE_DIR}/include"
-export LDFLAGS="-pie -L${STAGE_DIR}/lib"
+export LDFLAGS="-pie -Wl,--export-dynamic -L${STAGE_DIR}/lib"
 export LIBS="-liconv -lssl -lcrypto -lz -lm -ldl"
 
 export ac_cv_c_bigendian_php=no
@@ -337,6 +337,8 @@ export ac_cv_func_dn_expand=no
 export ac_cv_func___dn_expand=no
 export ac_cv_func_explicit_bzero=no
 export ac_cv_func_getdtablesize=no
+export ac_cv_func_getlogin_r=no
+export ac_cv_func_eaccess=no
 export php_cv_shm_ipc=no
 export php_cv_shm_mmap_anon=yes
 export php_cv_shm_mmap_posix=no
@@ -382,7 +384,10 @@ export php_cv_have_pcre2_jit=no
   --disable-opcache-jit
 
 # Android Bionic does not declare full POSIX resolv.h DNS functions (res_nclose/dn_skipname) for API 26
-sed -i -E 's/^#define (HAVE_FULL_DNS_FUNCS|HAVE_DNS_SEARCH_FUNC|HAVE_RES_NSEARCH|HAVE_RES_SEARCH|HAVE_RES_NCLOSE|HAVE_RES_NDESTROY|HAVE_DN_SKIPNAME|HAVE_DN_EXPAND|HAVE_DNS_SEARCH) .*/\/* #undef \1 *\//' main/php_config.h
+sed -i -E 's/^#define (HAVE_FULL_DNS_FUNCS|HAVE_DNS_SEARCH_FUNC|HAVE_RES_NSEARCH|HAVE_RES_SEARCH|HAVE_RES_NCLOSE|HAVE_RES_NDESTROY|HAVE_DN_SKIPNAME|HAVE_DN_EXPAND|HAVE_DNS_SEARCH|HAVE_GETDTABLESIZE) .*/\/* #undef \1 *\//' main/php_config.h
+
+# Android Bionic does not provide getdtablesize(); use POSIX sysconf(_SC_OPEN_MAX)
+sed -i 's/getdtablesize()/((int)sysconf(_SC_OPEN_MAX))/g' ext/standard/php_fopen_wrapper.c
 
 # Android Bionic does not have separate libpthread/librt; remove any stray flags if generated
 sed -i 's/-lpthread//g; s/-lrt//g' Makefile
