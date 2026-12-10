@@ -319,9 +319,22 @@ export ac_cv_func_strlcpy=yes
 export ac_cv_func_strlcat=yes
 export ac_cv_have_broken_glibc_fopen_append=no
 export ac_cv_func_res_nsearch=no
+export ac_cv_func___res_nsearch=no
 export ac_cv_func_res_search=no
+export ac_cv_func___res_search=no
+export ac_cv_func_res_nclose=no
+export ac_cv_func___res_nclose=no
+export ac_cv_func_res_ndestroy=no
+export ac_cv_func___res_ndestroy=no
+export ac_cv_func_res_ninit=no
+export ac_cv_func_res_nmkquery=no
+export ac_cv_func_res_nsend=no
+export ac_cv_func_dns_search=no
+export ac_cv_func___dns_search=no
 export ac_cv_func_dn_skipname=no
+export ac_cv_func___dn_skipname=no
 export ac_cv_func_dn_expand=no
+export ac_cv_func___dn_expand=no
 export ac_cv_func_explicit_bzero=no
 export ac_cv_func_getdtablesize=no
 export php_cv_shm_ipc=no
@@ -367,6 +380,9 @@ export php_cv_have_pcre2_jit=no
   --with-zip \
   --enable-opcache \
   --disable-opcache-jit
+
+# Android Bionic does not declare full POSIX resolv.h DNS functions (res_nclose/dn_skipname) for API 26
+sed -i -E 's/^#define (HAVE_FULL_DNS_FUNCS|HAVE_DNS_SEARCH_FUNC|HAVE_RES_NSEARCH|HAVE_RES_SEARCH|HAVE_RES_NCLOSE|HAVE_RES_NDESTROY|HAVE_DN_SKIPNAME|HAVE_DN_EXPAND|HAVE_DNS_SEARCH) .*/\/* #undef \1 *\//' main/php_config.h
 
 # Android Bionic does not have separate libpthread/librt; remove any stray flags if generated
 sed -i 's/-lpthread//g; s/-lrt//g' Makefile
