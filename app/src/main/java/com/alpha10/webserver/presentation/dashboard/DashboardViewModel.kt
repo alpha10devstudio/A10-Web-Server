@@ -14,6 +14,7 @@ import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalFileEntry
 import com.alpha10.webserver.domain.model.LocalWebsite
 import com.alpha10.webserver.domain.model.LogEntry
+import com.alpha10.webserver.domain.model.PhpIniSettings
 import com.alpha10.webserver.infrastructure.nativebridge.NativeProcessSupervisor
 import com.alpha10.webserver.infrastructure.storage.AppUserSettings
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +45,8 @@ class DashboardViewModel(
     val activeWebsiteFolder: StateFlow<String> = coreManager.activeWebsiteFolder
     val deviceMetrics: StateFlow<DeviceMetrics> = coreManager.deviceMetrics
     val diagnostics: StateFlow<List<DiagnosticCheckResult>> = coreManager.diagnostics
+    val phpIniSettings: StateFlow<PhpIniSettings> = coreManager.phpIniSettings
+    val phpExtensions: StateFlow<List<String>> = coreManager.phpExtensions
 
     private val _uiState = MutableStateFlow(DashboardUiState())
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -77,6 +80,30 @@ class DashboardViewModel(
         coreManager.restartNginx()
     }
 
+    fun startPhpFpm() = launchAction("PHP-FPM started") {
+        coreManager.startPhpFpm()
+    }
+
+    fun stopPhpFpm() = launchAction("PHP-FPM stopped") {
+        coreManager.stopPhpFpm()
+    }
+
+    fun restartPhpFpm() = launchAction("PHP-FPM restarted") {
+        coreManager.restartPhpFpm()
+    }
+
+    fun startAllServices() = launchAction("All installed services started") {
+        coreManager.startAllServices()
+    }
+
+    fun stopAllServices() = launchAction("All running services stopped") {
+        coreManager.stopAllServices()
+    }
+
+    fun restartAllServices() = launchAction("All services restarted") {
+        coreManager.restartAllServices()
+    }
+
     fun validateNginx() = launchAction("nginx -t validation passed") {
         coreManager.validateNginxConfig()
     }
@@ -85,14 +112,32 @@ class DashboardViewModel(
         coreManager.installOrResetNginxConfig()
     }
 
+    fun verifyPhpRuntimes() = launchAction("PHP 8.3 CLI & FPM verified") {
+        coreManager.verifyPhpRuntimes()
+    }
+
     fun updateNginxEndpoint(port: Int, allowLan: Boolean) = launchAction("Updated Nginx network settings") {
         coreManager.updateNginxNetworkConfig(port, allowLan)
     }
 
-    fun createWebsite(name: String, safTreeUri: Uri? = null) = launchAction(
+    fun updatePhpIniSettings(settings: PhpIniSettings) = launchAction("Saved & applied php.ini settings") {
+        coreManager.updatePhpIniSettings(settings)
+    }
+
+    fun createWebsite(name: String, safTreeUri: Uri? = null, phpEnabled: Boolean = false) = launchAction(
         if (safTreeUri != null) "Created & synced website from SAF folder" else "Created local website project"
     ) {
-        coreManager.createWebsite(name, safTreeUri).map { }
+        coreManager.createWebsite(name, safTreeUri, phpEnabled).map { }
+    }
+
+    fun setWebsitePhpEnabled(siteId: String, enabled: Boolean) = launchAction(
+        if (enabled) "PHP enabled for website" else "PHP disabled for website"
+    ) {
+        coreManager.setWebsitePhpEnabled(siteId, enabled)
+    }
+
+    fun createSampleInfoPhp(siteId: String) = launchAction("Created info.php in website root") {
+        coreManager.createSampleInfoPhp(siteId).map { }
     }
 
     fun activateWebsite(folderName: String) = launchAction("Active document root set to $folderName") {
@@ -165,6 +210,8 @@ class DashboardViewModel(
     suspend fun readEditableTextFile(file: File): Result<String> = coreManager.readEditableTextFile(file)
     suspend fun saveEditableTextFile(file: File, content: String): Result<Unit> = coreManager.saveEditableTextFile(file, content)
     suspend fun readNginxLogFile(logName: String): String = coreManager.readNginxLogFile(logName)
+    suspend fun readPhpLogFile(logName: String): String = coreManager.readPhpLogFile(logName)
+    suspend fun runPhpCliCommand(commandLine: String): Result<String> = coreManager.runPhpCliCommand(commandLine)
 
     fun runDiagnostics() {
         viewModelScope.launch {

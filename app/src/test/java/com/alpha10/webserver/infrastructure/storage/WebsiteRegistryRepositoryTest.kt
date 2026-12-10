@@ -25,6 +25,7 @@ class WebsiteRegistryRepositoryTest {
                 safDisplayPath = "Internal Storage/Projects/portfolio",
                 port = 8080,
                 engine = EngineType.NGINX,
+                phpEnabled = true,
                 lastSyncedAt = 1796820000000L
             )
         )
@@ -34,9 +35,11 @@ class WebsiteRegistryRepositoryTest {
 
         assertEquals(2, parsed.size)
         assertNull(parsed[0].safTreeUri)
+        assertEquals(false, parsed[0].phpEnabled)
         assertEquals("My Portfolio", parsed[1].name)
         assertEquals("Internal Storage/Projects/portfolio", parsed[1].safDisplayPath)
         assertEquals(1796820000000L, parsed[1].lastSyncedAt)
         assertEquals(EngineType.NGINX, parsed[1].engine)
+        assertEquals(true, parsed[1].phpEnabled)
     }
 }

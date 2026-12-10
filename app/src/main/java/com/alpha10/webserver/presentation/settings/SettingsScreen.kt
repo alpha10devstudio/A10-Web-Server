@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lan
@@ -60,6 +61,8 @@ import com.alpha10.webserver.BuildConfig
 import com.alpha10.webserver.domain.model.AppLanguage
 import com.alpha10.webserver.domain.model.AppThemeMode
 import com.alpha10.webserver.domain.model.DeviceMetrics
+import com.alpha10.webserver.domain.model.EngineState
+import com.alpha10.webserver.domain.model.PhpIniSettings
 import com.alpha10.webserver.infrastructure.storage.AppUserSettings
 import com.alpha10.webserver.presentation.components.A10FeedbackBanner
 import com.alpha10.webserver.presentation.dashboard.DashboardUiState
@@ -75,16 +78,23 @@ import com.alpha10.webserver.presentation.theme.A10TextSecondary
 @Composable
 fun SettingsScreen(
     userSettings: AppUserSettings,
+    phpIniSettings: PhpIniSettings,
+    phpCliState: EngineState,
+    phpFpmState: EngineState,
+    phpVersion: String?,
     lanAddresses: List<String>,
     deviceMetrics: DeviceMetrics,
     isNativeCoreLoaded: Boolean,
     nativeLibDir: String,
     appDataDir: String,
     uiState: DashboardUiState,
+    initialSection: String = "network",
     onApplyNetworkConfig: (Int, Boolean) -> Unit,
+    onSavePhpIniSettings: (PhpIniSettings) -> Unit,
     onUpdateAppearance: (AppThemeMode, AppLanguage) -> Unit,
     onUpdateSecurityAndLogging: (Boolean, Boolean) -> Unit,
     onVerifyNginx: () -> Unit,
+    onVerifyPhp: () -> Unit,
     onImportOfflinePackage: () -> Unit,
     onExportBackupZip: () -> Unit,
     onClearTempCache: () -> Unit,
@@ -93,9 +103,19 @@ fun SettingsScreen(
 ) {
     var portInput by remember(userSettings.nginxPort) { mutableStateOf(userSettings.nginxPort.toString()) }
     var lanToggle by remember(userSettings.allowLan) { mutableStateOf(userSettings.allowLan) }
-    var expandedSection by remember { mutableStateOf("network") }
+    var expandedSection by remember(initialSection) { mutableStateOf(initialSection) }
     var showResetConfirm by remember { mutableStateOf(false) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
+
+    var memoryLimitInput by remember(phpIniSettings) { mutableStateOf(phpIniSettings.memoryLimit) }
+    var uploadMaxInput by remember(phpIniSettings) { mutableStateOf(phpIniSettings.uploadMaxFilesize) }
+    var postMaxInput by remember(phpIniSettings) { mutableStateOf(phpIniSettings.postMaxSize) }
+    var maxExecInput by remember(phpIniSettings) { mutableStateOf(phpIniSettings.maxExecutionTime.toString()) }
+    var maxInputTimeInput by remember(phpIniSettings) { mutableStateOf(phpIniSettings.maxInputTime.toString()) }
+    var errorReportingInput by remember(phpIniSettings) { mutableStateOf(phpIniSettings.errorReporting) }
+    var timezoneInput by remember(phpIniSettings) { mutableStateOf(phpIniSettings.timezone) }
+    var displayErrorsToggle by remember(phpIniSettings) { mutableStateOf(phpIniSettings.displayErrors) }
+    var opcacheToggle by remember(phpIniSettings) { mutableStateOf(phpIniSettings.opcacheEnabled) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -205,12 +225,12 @@ fun SettingsScreen(
             SettingsExpandableCard(
                 icon = Icons.Outlined.Tune,
                 title = "Server Defaults",
-                subtitle = "Engine: Nginx \u2022 Default HTTP: ${userSettings.nginxPort}",
+                subtitle = "Engine: Nginx \u2022 Default HTTP: ${userSettings.nginxPort} \u2022 PHP ${phpVersion ?: "8.3"}",
                 expanded = expandedSection == "defaults",
                 onToggle = { expandedSection = if (expandedSection == "defaults") "" else "defaults" }
             ) {
                 Text(
-                    text = "Primary Web Server: Nginx (Phase 01)\nSecondary Engine: Apache (Phase 03)\nMariaDB Default Port: 3306 (Phase 04)\nMySQL Port: 3307 (Phase 05)\nForeground Service Notification: Enabled when active",
+                    text = "Primary Web Server: Nginx (Phase 01)\nPHP Runtime: PHP 8.3 CLI + PHP-FPM FastCGI (Phase 02)\nSecondary Engine: Apache (Phase 03)\nMariaDB Default Port: 3306 (Phase 04)\nMySQL Port: 3307 (Phase 05)\nForeground Service Notification: Enabled when active",
                     color = A10TextSecondary,
                     fontSize = 12.sp
                 )
@@ -219,35 +239,168 @@ fun SettingsScreen(
 
         item {
             SettingsExpandableCard(
+                icon = Icons.Outlined.Code,
+                title = "PHP Configuration (php.ini)",
+                subtitle = "Memory ${phpIniSettings.memoryLimit} \u2022 Upload ${phpIniSettings.uploadMaxFilesize} \u2022 OPcache ${if (phpIniSettings.opcacheEnabled) "On" else "Off"}",
+                expanded = expandedSection == "php",
+                onToggle = { expandedSection = if (expandedSection == "php") "" else "php" }
+            ) {
+                Text(
+                    text = "CLI: ${phpCliState.label} \u2022 PHP-FPM: ${phpFpmState.label} \u2022 Version: ${phpVersion ?: "8.3"}",
+                    fontSize = 12.sp,
+                    color = Color(0xFF93C5FD)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = memoryLimitInput,
+                        onValueChange = { memoryLimitInput = it },
+                        label = { Text("memory_limit") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = uploadMaxInput,
+                        onValueChange = { uploadMaxInput = it },
+                        label = { Text("upload_max_filesize") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = postMaxInput,
+                        onValueChange = { postMaxInput = it },
+                        label = { Text("post_max_size") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = maxExecInput,
+                        onValueChange = { maxExecInput = it.filter(Char::isDigit) },
+                        label = { Text("max_execution_time") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = maxInputTimeInput,
+                        onValueChange = { maxInputTimeInput = it.filter(Char::isDigit) },
+                        label = { Text("max_input_time") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = timezoneInput,
+                        onValueChange = { timezoneInput = it },
+                        label = { Text("date.timezone") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = errorReportingInput,
+                    onValueChange = { errorReportingInput = it },
+                    label = { Text("error_reporting") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("display_errors", color = A10TextPrimary, fontSize = 13.sp)
+                    Switch(checked = displayErrorsToggle, onCheckedChange = { displayErrorsToggle = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("opcache.enable", color = A10TextPrimary, fontSize = 13.sp)
+                        Text("JIT stays disabled for Android W^X compatibility", color = A10TextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(checked = opcacheToggle, onCheckedChange = { opcacheToggle = it })
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        onSavePhpIniSettings(
+                            PhpIniSettings(
+                                memoryLimit = memoryLimitInput,
+                                uploadMaxFilesize = uploadMaxInput,
+                                postMaxSize = postMaxInput,
+                                maxExecutionTime = maxExecInput.toIntOrNull() ?: phpIniSettings.maxExecutionTime,
+                                maxInputTime = maxInputTimeInput.toIntOrNull() ?: phpIniSettings.maxInputTime,
+                                displayErrors = displayErrorsToggle,
+                                errorReporting = errorReportingInput,
+                                timezone = timezoneInput,
+                                opcacheEnabled = opcacheToggle
+                            )
+                        )
+                    },
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save & Apply php.ini", fontSize = 13.sp)
+                }
+            }
+        }
+
+        item {
+            SettingsExpandableCard(
                 icon = Icons.Outlined.Build,
                 title = "Runtime Management",
-                subtitle = "Nginx (Installed), PHP/Apache/DB (Phase 02–05)",
+                subtitle = "Nginx & PHP 8.3 (Installed), Apache/DB (Phase 03–05)",
                 expanded = expandedSection == "runtime",
                 onToggle = { expandedSection = if (expandedSection == "runtime") "" else "runtime" }
             ) {
                 Text(
-                    text = "Verify the embedded arm64-v8a Nginx binary or import offline SHA-256 verified ZIP runtime bundles.",
+                    text = "Verify embedded arm64-v8a Nginx & PHP 8.3 binaries or import offline SHA-256 verified ZIP runtime bundles.",
                     color = A10TextSecondary,
                     fontSize = 13.sp
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = onVerifyNginx,
                         enabled = !uiState.isBusy,
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue)
+                        colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Text("Verify Nginx", fontSize = 12.sp)
                     }
-                    OutlinedButton(
-                        onClick = onImportOfflinePackage,
+                    Button(
+                        onClick = onVerifyPhp,
                         enabled = !uiState.isBusy,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, A10SurfaceBorder)
+                        colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Text("Import ZIP Package", fontSize = 12.sp)
+                        Text("Verify PHP 8.3", fontSize = 12.sp)
                     }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onImportOfflinePackage,
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, A10SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Import ZIP Package", fontSize = 12.sp)
                 }
             }
         }
@@ -436,7 +589,7 @@ fun SettingsScreen(
                 onToggle = { expandedSection = if (expandedSection == "about") "" else "about" }
             ) {
                 Text(
-                    text = "A10 Web Server v${BuildConfig.VERSION_NAME}\nDeveloper: Alpha 10 Dev Studio\nTagline: Your Android. Your Server.\n\nBundled Phase 01 Open-Source Components:\n\u2022 Nginx 1.26.2 (BSD-2-Clause)\n\u2022 OpenSSL 3.3.2 (Apache-2.0)\n\u2022 PCRE2 10.44 (BSD)\n\u2022 zlib 1.3.1 (zlib License)",
+                    text = "A10 Web Server v${BuildConfig.VERSION_NAME}\nDeveloper: Alpha 10 Dev Studio\nTagline: Your Android. Your Server.\n\nBundled Open-Source Components:\n\u2022 Nginx 1.26.2 (BSD-2-Clause)\n\u2022 PHP 8.3.14 CLI & PHP-FPM (PHP License 3.01)\n\u2022 OpenSSL 3.3.2 (Apache-2.0)\n\u2022 PCRE2 10.44 & Oniguruma 6.9.9 (BSD)\n\u2022 libxml2, libiconv, libpng, curl, libzip, zlib",
                     color = A10TextSecondary,
                     fontSize = 12.sp
                 )

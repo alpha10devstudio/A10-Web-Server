@@ -17,8 +17,12 @@ import com.alpha10.webserver.domain.model.EngineStatus
 import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalFileEntry
 import com.alpha10.webserver.domain.model.LocalWebsite
+import com.alpha10.webserver.domain.model.PhpIniSettings
 import com.alpha10.webserver.infrastructure.engine.NginxConfigGenerator
 import com.alpha10.webserver.infrastructure.engine.NginxEngine
+import com.alpha10.webserver.infrastructure.engine.PhpCliEngine
+import com.alpha10.webserver.infrastructure.engine.PhpConfigGenerator
+import com.alpha10.webserver.infrastructure.engine.PhpFpmEngine
 import com.alpha10.webserver.infrastructure.logging.A10Logger
 import com.alpha10.webserver.infrastructure.nativebridge.NativeProcessSupervisor
 import com.alpha10.webserver.infrastructure.network.PortChecker
@@ -46,6 +50,8 @@ class ServerCoreManager(
     val storageManager: A10StorageManager,
     val logger: A10Logger,
     private val nginxEngine: NginxEngine,
+    private val phpCliEngine: PhpCliEngine,
+    private val phpFpmEngine: PhpFpmEngine,
     private val packageInstaller: RuntimePackageInstaller,
     private val websiteRegistry: WebsiteRegistryRepository
 ) {
@@ -56,6 +62,12 @@ class ServerCoreManager(
 
     private val _userSettings = MutableStateFlow(AppUserSettings())
     val userSettings: StateFlow<AppUserSettings> = _userSettings.asStateFlow()
+
+    private val _phpIniSettings = MutableStateFlow(PhpIniSettings())
+    val phpIniSettings: StateFlow<PhpIniSettings> = _phpIniSettings.asStateFlow()
+
+    private val _phpExtensions = MutableStateFlow<List<String>>(emptyList())
+    val phpExtensions: StateFlow<List<String>> = _phpExtensions.asStateFlow()
 
     private val _nginxPort = MutableStateFlow(8080)
     val nginxPort: StateFlow<Int> = _nginxPort.asStateFlow()
@@ -87,25 +99,40 @@ class ServerCoreManager(
     suspend fun initializeAndRefresh() {
         storageManager.ensureDirectoryLayout()
         val loadedSettings = websiteRegistry.loadSettings()
+        val loadedPhpIni = websiteRegistry.loadPhpIniSettings()
+        val records = websiteRegistry.loadWebsiteRecords()
+        val activeRecord = records.firstOrNull { it.folderName == loadedSettings.activeSiteFolder }
+
         _userSettings.value = loadedSettings
+        _phpIniSettings.value = loadedPhpIni
         _nginxPort.value = loadedSettings.nginxPort
         _allowLanAccess.value = loadedSettings.allowLan
         _activeWebsiteFolder.value = loadedSettings.activeSiteFolder
 
+        phpCliEngine.updateIniSettings(loadedPhpIni)
+        phpFpmEngine.updateIniSettings(loadedPhpIni)
+
         nginxEngine.configureEndpoint(loadedSettings.nginxPort, loadedSettings.allowLan)
+        nginxEngine.configurePhpIntegration(
+            enabled = activeRecord?.phpEnabled == true,
+            socketFile = phpFpmEngine.socketFile
+        )
         if (File(storageManager.websitesDir, loadedSettings.activeSiteFolder).isDirectory) {
             nginxEngine.configureDocumentRoot(loadedSettings.activeSiteFolder)
         }
         nginxEngine.install()
+        phpCliEngine.install()
+        phpFpmEngine.install()
+        _phpExtensions.value = phpCliEngine.getLoadedExtensions()
         refreshStatuses()
     }
 
     suspend fun refreshStatuses() {
         val nginxStatus = nginxEngine.getStatus()
+        val phpCliStatus = phpCliEngine.getStatus()
+        val phpFpmStatus = phpFpmEngine.getStatus()
         val plannedEngines = listOf(
             EngineType.APACHE,
-            EngineType.PHP_CLI,
-            EngineType.PHP_FPM,
             EngineType.MARIADB,
             EngineType.MYSQL
         ).associateWith { type ->
@@ -118,14 +145,20 @@ class ServerCoreManager(
             )
         }
 
-        _engineStatuses.value = plannedEngines + (EngineType.NGINX to nginxStatus)
+        _engineStatuses.value = plannedEngines + mapOf(
+            EngineType.NGINX to nginxStatus,
+            EngineType.PHP_CLI to phpCliStatus,
+            EngineType.PHP_FPM to phpFpmStatus
+        )
+        _phpExtensions.value = phpCliEngine.getLoadedExtensions()
         _lanAddresses.value = PortChecker.getLocalLanIpv4Addresses()
         refreshWebsitesAndMetrics()
     }
 
     suspend fun createWebsite(
         displayName: String,
-        safTreeUri: Uri? = null
+        safTreeUri: Uri? = null,
+        phpEnabled: Boolean = false
     ): Result<LocalWebsite> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmed = displayName.trim()
@@ -169,7 +202,10 @@ class ServerCoreManager(
                 File(siteDir, "index.html").writeText(
                     NginxConfigGenerator.generateProjectIndexHtml(trimmed, candidateSlug)
                 )
-                logger.info("app", "Created local website '$trimmed' at ${siteDir.absolutePath}")
+                if (phpEnabled) {
+                    File(siteDir, "info.php").writeText(PhpConfigGenerator.generateSampleInfoPhp())
+                }
+                logger.info("app", "Created local website '$trimmed' (phpEnabled=$phpEnabled) at ${siteDir.absolutePath}")
             }
 
             val newRecord = PersistedWebsiteRecord(
@@ -180,12 +216,63 @@ class ServerCoreManager(
                 safDisplayPath = displayPath,
                 port = _nginxPort.value,
                 engine = EngineType.NGINX,
+                phpEnabled = phpEnabled,
                 lastSyncedAt = syncedTime
             )
             records.add(newRecord)
             websiteRegistry.saveWebsiteRecords(records)
             refreshWebsitesAndMetrics()
             _websites.value.first { it.folderName == candidateSlug }
+        }
+    }
+
+    suspend fun setWebsitePhpEnabled(siteId: String, enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        val updateResult = runCatching {
+            val records = websiteRegistry.loadWebsiteRecords().toMutableList()
+            val idx = records.indexOfFirst { it.id == siteId }
+            require(idx >= 0) { "Website '$siteId' not found" }
+            val updated = records[idx].copy(phpEnabled = enabled)
+            records[idx] = updated
+            websiteRegistry.saveWebsiteRecords(records)
+            logger.info("php", "PHP-FPM ${if (enabled) "enabled" else "disabled"} for '${updated.name}'")
+            updated
+        }
+        val updatedRecord = updateResult.getOrElse { return@withContext Result.failure(it) }
+
+        val finalRes = if (_activeWebsiteFolder.value == updatedRecord.folderName) {
+            nginxEngine.configurePhpIntegration(enabled, phpFpmEngine.socketFile).onSuccess {
+                if (enabled) {
+                    val fpmStatus = phpFpmEngine.getStatus()
+                    if (fpmStatus.isSupportedInCurrentBuild && fpmStatus.state != EngineState.RUNNING) {
+                        phpFpmEngine.start()
+                    }
+                }
+            }
+            val nginxState = nginxEngine.getStatus().state
+            if (nginxState == EngineState.RUNNING) {
+                nginxEngine.restart()
+            } else {
+                nginxEngine.validate()
+            }
+        } else {
+            Result.success(Unit)
+        }
+        refreshStatuses()
+        finalRes
+    }
+
+    suspend fun createSampleInfoPhp(siteId: String): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val records = websiteRegistry.loadWebsiteRecords()
+            val record = records.firstOrNull { it.id == siteId }
+                ?: error("Website '$siteId' not found")
+            val siteDir = File(storageManager.websitesDir, record.folderName)
+            require(siteDir.exists() && siteDir.isDirectory) { "Website directory missing" }
+            val infoFile = File(siteDir, "info.php")
+            infoFile.writeText(PhpConfigGenerator.generateSampleInfoPhp())
+            logger.info("php", "Created info.php in websites/${record.folderName}/info.php")
+            refreshWebsitesAndMetrics()
+            infoFile
         }
     }
 
@@ -302,8 +389,10 @@ class ServerCoreManager(
         }
 
         val currentStatus = nginxEngine.getStatus()
+        val phpEnabled = matchingRecord?.phpEnabled == true
         val configRes = withContext(Dispatchers.IO) {
-            nginxEngine.configureDocumentRoot(folderName)
+            nginxEngine.configurePhpIntegration(phpEnabled, phpFpmEngine.socketFile)
+                .flatMap { nginxEngine.configureDocumentRoot(folderName) }
         }
         if (configRes.isFailure) return configRes
 
@@ -311,9 +400,12 @@ class ServerCoreManager(
         websiteRegistry.saveSettings(updatedSettings)
         _userSettings.value = updatedSettings
         _activeWebsiteFolder.value = nginxEngine.getActiveWebsiteFolder()
-        logger.info("nginx", "Switched active document root to websites/$folderName")
+        logger.info("nginx", "Switched active document root to websites/$folderName (phpEnabled=$phpEnabled)")
 
         val finalResult = if (currentStatus.state == EngineState.RUNNING) {
+            if (phpEnabled && phpFpmEngine.getStatus().let { it.isSupportedInCurrentBuild && it.state != EngineState.RUNNING }) {
+                phpFpmEngine.start()
+            }
             nginxEngine.restart()
         } else {
             nginxEngine.validate()
@@ -370,7 +462,17 @@ class ServerCoreManager(
         runCatching { file.readLines().takeLast(120).joinToString("\n") }.getOrDefault("")
     }
 
+    suspend fun readPhpLogFile(logName: String): String = withContext(Dispatchers.IO) {
+        val file = File(storageManager.getLogDir("php"), logName)
+        if (!file.exists()) return@withContext ""
+        runCatching { file.readLines().takeLast(120).joinToString("\n") }.getOrDefault("")
+    }
+
     suspend fun startNginx(): Result<Unit> {
+        val activePhp = _websites.value.firstOrNull { it.folderName == _activeWebsiteFolder.value }?.phpEnabled == true
+        if (activePhp && phpFpmEngine.getStatus().let { it.isSupportedInCurrentBuild && it.state != EngineState.RUNNING }) {
+            phpFpmEngine.start()
+        }
         val res = nginxEngine.start()
         refreshStatuses()
         if (res.isSuccess) {
@@ -395,6 +497,63 @@ class ServerCoreManager(
         return res
     }
 
+    suspend fun startPhpFpm(): Result<Unit> {
+        val res = phpFpmEngine.start()
+        refreshStatuses()
+        if (res.isSuccess) {
+            startForegroundService()
+        }
+        return res
+    }
+
+    suspend fun stopPhpFpm(): Result<Unit> {
+        val res = phpFpmEngine.stop()
+        refreshStatuses()
+        stopForegroundServiceIfIdle()
+        return res
+    }
+
+    suspend fun restartPhpFpm(): Result<Unit> {
+        val res = phpFpmEngine.restart()
+        refreshStatuses()
+        if (res.isSuccess) {
+            startForegroundService()
+        }
+        return res
+    }
+
+    suspend fun startAllServices(): Result<Unit> {
+        val fpmStatus = phpFpmEngine.getStatus()
+        val fpmRes = if (fpmStatus.isSupportedInCurrentBuild) phpFpmEngine.start() else Result.success(Unit)
+        val nginxRes = nginxEngine.start()
+        refreshStatuses()
+        if (nginxRes.isSuccess || (fpmStatus.isSupportedInCurrentBuild && fpmRes.isSuccess)) {
+            startForegroundService()
+        }
+        return when {
+            nginxRes.isFailure -> nginxRes
+            fpmRes.isFailure -> fpmRes
+            else -> Result.success(Unit)
+        }
+    }
+
+    suspend fun stopAllServices(): Result<Unit> {
+        val nginxRes = nginxEngine.stop()
+        val fpmRes = phpFpmEngine.stop()
+        refreshStatuses()
+        stopForegroundServiceIfIdle()
+        return when {
+            nginxRes.isFailure -> nginxRes
+            fpmRes.isFailure -> fpmRes
+            else -> Result.success(Unit)
+        }
+    }
+
+    suspend fun restartAllServices(): Result<Unit> {
+        stopAllServices()
+        return startAllServices()
+    }
+
     suspend fun validateNginxConfig(): Result<Unit> {
         val res = nginxEngine.validate()
         if (res.isSuccess) {
@@ -409,6 +568,76 @@ class ServerCoreManager(
         val res = nginxEngine.install()
         refreshStatuses()
         return res
+    }
+
+    suspend fun verifyPhpRuntimes(): Result<Unit> {
+        val cliRes = phpCliEngine.install()
+        val fpmRes = phpFpmEngine.install()
+        _phpExtensions.value = phpCliEngine.getLoadedExtensions()
+        refreshStatuses()
+        return when {
+            cliRes.isFailure -> cliRes
+            fpmRes.isFailure -> fpmRes
+            else -> Result.success(Unit)
+        }
+    }
+
+    suspend fun updatePhpIniSettings(settings: PhpIniSettings): Result<Unit> = withContext(Dispatchers.IO) {
+        val sanitized = settings.copy(
+            memoryLimit = settings.memoryLimit.trim().ifBlank { "128M" },
+            uploadMaxFilesize = settings.uploadMaxFilesize.trim().ifBlank { "32M" },
+            postMaxSize = settings.postMaxSize.trim().ifBlank { "32M" },
+            maxExecutionTime = settings.maxExecutionTime.coerceIn(5, 3600),
+            maxInputTime = settings.maxInputTime.coerceIn(5, 3600),
+            errorReporting = settings.errorReporting.trim().ifBlank { "E_ALL" },
+            timezone = settings.timezone.trim().ifBlank { "UTC" }
+        )
+        websiteRegistry.savePhpIniSettings(sanitized)
+        _phpIniSettings.value = sanitized
+        phpCliEngine.updateIniSettings(sanitized)
+        phpFpmEngine.updateIniSettings(sanitized)
+
+        val wasFpmRunning = phpFpmEngine.getStatus().state == EngineState.RUNNING
+        val validation = phpFpmEngine.validate()
+        val finalRes = if (validation.isSuccess && wasFpmRunning) {
+            phpFpmEngine.restart()
+        } else {
+            validation
+        }
+        if (finalRes.isSuccess) {
+            logger.info("php", "Saved and applied php.ini configuration (memory=${sanitized.memoryLimit}, upload=${sanitized.uploadMaxFilesize})")
+        } else {
+            logger.error("php", "php.ini validation failed: ${finalRes.exceptionOrNull()?.message}")
+        }
+        refreshStatuses()
+        finalRes
+    }
+
+    suspend fun runPhpCliCommand(commandLine: String): Result<String> {
+        val tokens = tokenizeCommandArgs(commandLine)
+        val args = if (tokens.firstOrNull()?.equals("php", ignoreCase = true) == true) {
+            tokens.drop(1).toTypedArray()
+        } else {
+            tokens.toTypedArray()
+        }
+        val finalArgs = if (args.isEmpty()) arrayOf("-v") else args
+        val res = phpCliEngine.runCliCommand(finalArgs)
+        return res.map { execRes ->
+            val combined = buildString {
+                if (execRes.stdout.isNotBlank()) append(execRes.stdout.trimEnd())
+                if (execRes.stderr.isNotBlank()) {
+                    if (isNotEmpty()) append('\n')
+                    append(execRes.stderr.trimEnd())
+                }
+                if (isEmpty()) {
+                    append("(exit code ${execRes.exitCode})")
+                }
+            }
+            logger.info("php", "PHP CLI: php ${finalArgs.joinToString(" ")} -> exit=${execRes.exitCode}")
+            combined
+        }.onFailure { err ->
+            logger.error("php", "PHP CLI execution failed: ${err.message}")
+        }
     }
 
     suspend fun updateNginxNetworkConfig(port: Int, allowLan: Boolean): Result<Unit> {
@@ -463,7 +692,13 @@ class ServerCoreManager(
             storageManager.nginxTempDir.walkTopDown()
                 .filter { it.isFile && it.name != "nginx.pid" }
                 .forEach { it.delete() }
-            logger.info("app", "Cleared temporary runtime files")
+            storageManager.phpTempDir.walkTopDown()
+                .filter { it.isFile && it.name != "php-fpm.pid" && it.name != "php-fpm.sock" }
+                .forEach { it.delete() }
+            storageManager.phpOpcacheDir.walkTopDown()
+                .filter { it.isFile }
+                .forEach { it.delete() }
+            logger.info("app", "Cleared temporary runtime and OPcache files")
             refreshWebsitesAndMetrics()
         }
     }
@@ -551,6 +786,20 @@ class ServerCoreManager(
             )
         )
 
+        // 6. PHP CLI & PHP-FPM Runtime Test
+        val phpCliBin = storageManager.getNativeLibraryFile("liba10_php_cli.so")
+        val phpFpmBin = storageManager.getNativeLibraryFile("liba10_php_fpm.so")
+        val phpCliOk = phpCliBin.exists() && phpCliBin.canExecute() && phpCliEngine.validate().isSuccess
+        val phpFpmOk = phpFpmBin.exists() && phpFpmBin.canExecute() && phpFpmEngine.validate().isSuccess
+        results.add(
+            DiagnosticCheckResult(
+                name = "PHP 8.3 CLI & PHP-FPM Runtime",
+                passed = phpCliOk && phpFpmOk,
+                detail = "CLI=${if (phpCliOk) "Ready" else "Missing/Error"}, FPM=${if (phpFpmOk) "Valid (php-fpm -t)" else "Missing/Error"}, socket=${phpFpmEngine.socketFile.absolutePath}",
+                suggestion = if (phpCliOk && phpFpmOk) null else "Build/stage liba10_php_cli.so & liba10_php_fpm.so via CI or Settings -> Verify PHP Runtime."
+            )
+        )
+
         _diagnostics.value = results
         logger.info("app", "Executed diagnostic suite (${results.count { it.passed }}/${results.size} checks passed)")
         results
@@ -564,6 +813,7 @@ class ServerCoreManager(
 
     suspend fun stopAllEngines() {
         nginxEngine.stop()
+        phpFpmEngine.stop()
         refreshStatuses()
         context.stopService(Intent(context, A10ServerForegroundService::class.java))
     }
@@ -586,7 +836,7 @@ class ServerCoreManager(
                 safDisplayPath = rec.safDisplayPath,
                 port = _nginxPort.value,
                 engine = rec.engine,
-                phpEnabled = false,
+                phpEnabled = rec.phpEnabled,
                 fileCount = files.size,
                 fileNamesPreview = files.take(15).map { it.name },
                 isActiveRoot = rec.folderName == activeFolder,
@@ -654,4 +904,47 @@ class ServerCoreManager(
             context.stopService(Intent(context, A10ServerForegroundService::class.java))
         }
     }
+
+    private fun tokenizeCommandArgs(raw: String): List<String> {
+        val args = mutableListOf<String>()
+        val current = StringBuilder()
+        var quoteChar: Char? = null
+        var escaped = false
+
+        for (ch in raw.trim()) {
+            when {
+                escaped -> {
+                    current.append(ch)
+                    escaped = false
+                }
+                ch == '\\' && quoteChar != '\'' -> {
+                    escaped = true
+                }
+                quoteChar != null -> {
+                    if (ch == quoteChar) {
+                        quoteChar = null
+                    } else {
+                        current.append(ch)
+                    }
+                }
+                ch == '"' || ch == '\'' -> {
+                    quoteChar = ch
+                }
+                ch.isWhitespace() -> {
+                    if (current.isNotEmpty()) {
+                        args.add(current.toString())
+                        current.setLength(0)
+                    }
+                }
+                else -> current.append(ch)
+            }
+        }
+        if (current.isNotEmpty()) {
+            args.add(current.toString())
+        }
+        return args
+    }
 }
+
+private inline fun <T, R> Result<T>.flatMap(transform: (T) -> Result<R>): Result<R> =
+    fold(onSuccess = { transform(it) }, onFailure = { Result.failure(it) })

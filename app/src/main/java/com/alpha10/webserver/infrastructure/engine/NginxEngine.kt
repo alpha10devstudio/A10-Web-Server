@@ -26,6 +26,8 @@ class NginxEngine(
     private var currentPort: Int = 8080
     private var currentBindHost: String = "127.0.0.1"
     private var activeWebsiteFolder: String = "default"
+    private var phpEnabledForActiveSite: Boolean = false
+    private var phpSocketFile: File? = null
     private var currentVersion: String? = null
     private var currentPid: Int? = null
     private var lastError: String? = null
@@ -39,6 +41,9 @@ class NginxEngine(
 
     private val mimeFile: File
         get() = File(storageManager.nginxConfigDir, "mime.types")
+
+    private val fastcgiParamsFile: File
+        get() = File(storageManager.nginxConfigDir, "fastcgi_params")
 
     private val pidFile: File
         get() = File(storageManager.nginxTempDir, "nginx.pid")
@@ -75,6 +80,13 @@ class NginxEngine(
             "Site folder '$cleanName' does not exist"
         }
         activeWebsiteFolder = cleanName
+        writeDefaultConfigs(overwriteConf = true)
+    }
+
+    fun configurePhpIntegration(enabled: Boolean, socketFile: File): Result<Unit> = runCatching {
+        phpEnabledForActiveSite = enabled
+        phpSocketFile = socketFile
+        storageManager.ensureDirectoryLayout().getOrThrow()
         writeDefaultConfigs(overwriteConf = true)
     }
 
@@ -285,6 +297,9 @@ class NginxEngine(
         if (!mimeFile.exists()) {
             mimeFile.writeText(NginxConfigGenerator.generateMimeTypes())
         }
+        if (!fastcgiParamsFile.exists()) {
+            fastcgiParamsFile.writeText(NginxConfigGenerator.generateFastCgiParams())
+        }
         val defaultIndex = File(storageManager.defaultWebsiteDir, "index.html")
         if (!defaultIndex.exists()) {
             defaultIndex.writeText(NginxConfigGenerator.generateDefaultIndexHtml())
@@ -293,6 +308,7 @@ class NginxEngine(
             val activeDocRoot = File(storageManager.websitesDir, activeWebsiteFolder).let { candidate ->
                 if (candidate.exists() && candidate.isDirectory) candidate else storageManager.defaultWebsiteDir
             }
+            val usePhp = phpEnabledForActiveSite && phpSocketFile != null
             confFile.writeText(
                 NginxConfigGenerator.generateNginxConf(
                     listenHost = currentBindHost,
@@ -302,7 +318,9 @@ class NginxEngine(
                     pidFile = pidFile,
                     accessLogFile = accessLogFile,
                     errorLogFile = errorLogFile,
-                    tempRoot = storageManager.nginxTempDir
+                    tempRoot = storageManager.nginxTempDir,
+                    phpFpmSocket = if (usePhp) phpSocketFile else null,
+                    fastcgiParamsFile = if (usePhp) fastcgiParamsFile else null
                 )
             )
         }

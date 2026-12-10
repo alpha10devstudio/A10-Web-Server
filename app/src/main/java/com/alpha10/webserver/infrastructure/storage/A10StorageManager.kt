@@ -27,11 +27,15 @@ class A10StorageManager(private val context: Context) {
 
     val configDir: File = File(rootDir, "config")
     val nginxConfigDir: File = File(configDir, "nginx")
+    val phpConfigDir: File = File(configDir, "php")
 
     val logsDir: File = File(rootDir, "logs")
     val backupsDir: File = File(rootDir, "backups")
     val tempDir: File = File(rootDir, "temp")
     val nginxTempDir: File = File(tempDir, "nginx")
+    val phpTempDir: File = File(tempDir, "php")
+    val phpSessionDir: File = File(phpTempDir, "sessions")
+    val phpOpcacheDir: File = File(phpTempDir, "opcache")
     val metadataDir: File = File(rootDir, "metadata")
 
     val nativeLibraryDir: File
@@ -62,6 +66,8 @@ class A10StorageManager(private val context: Context) {
             mysqlLogsDir,
             configDir,
             nginxConfigDir,
+            phpConfigDir,
+            File(phpConfigDir, "conf.d"),
             logsDir,
             File(logsDir, "app"),
             File(logsDir, "nginx"),
@@ -78,6 +84,9 @@ class A10StorageManager(private val context: Context) {
             File(nginxTempDir, "fastcgi"),
             File(nginxTempDir, "uwsgi"),
             File(nginxTempDir, "scgi"),
+            phpTempDir,
+            phpSessionDir,
+            phpOpcacheDir,
             metadataDir
         )
         requiredDirs.forEach { dir ->

@@ -41,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -90,7 +91,7 @@ fun SitesScreen(
     uiState: DashboardUiState,
     onPickSafFolderForNewSite: () -> Unit,
     onClearPendingSafUri: () -> Unit,
-    onCreateSite: (String, Uri?) -> Unit,
+    onCreateSite: (String, Uri?, Boolean) -> Unit,
     onActivateSite: (String) -> Unit,
     onSyncSafSite: (String) -> Unit,
     onOpenWebsiteDetails: (String, WebsiteDetailTab) -> Unit,
@@ -103,6 +104,7 @@ fun SitesScreen(
     var selectedFilter by remember { mutableStateOf(SiteFilter.ALL) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var newSiteName by remember { mutableStateOf("") }
+    var newSitePhpEnabled by remember { mutableStateOf(true) }
 
     val isNginxRunning = nginxState == EngineState.RUNNING
     val runningCount = if (isNginxRunning) websites.count { it.isActiveRoot } else 0
@@ -392,8 +394,20 @@ fun SitesScreen(
                         color = if (pendingSafUriForNewSite != null) Color(0xFF93C5FD) else A10TextSecondary
                     )
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Enable PHP 8.3 (FastCGI)", fontSize = 13.sp, color = A10TextPrimary, fontWeight = FontWeight.Medium)
+                            Text("Process .php files via PHP-FPM", fontSize = 11.sp, color = A10TextSecondary)
+                        }
+                        Switch(checked = newSitePhpEnabled, onCheckedChange = { newSitePhpEnabled = it })
+                    }
+
                     Text(
-                        text = "Engine: Nginx (Port $nginxPort) \u2022 PHP: Disabled (Phase 02)",
+                        text = "Engine: Nginx (Port $nginxPort) \u2022 PHP: ${if (newSitePhpEnabled) "Enabled (FastCGI)" else "Disabled (Static)"}",
                         fontSize = 11.sp,
                         color = A10TextSecondary
                     )
@@ -404,8 +418,9 @@ fun SitesScreen(
                     onClick = {
                         val trimmed = newSiteName.trim()
                         if (trimmed.isNotEmpty()) {
-                            onCreateSite(trimmed, pendingSafUriForNewSite)
+                            onCreateSite(trimmed, pendingSafUriForNewSite, newSitePhpEnabled)
                             newSiteName = ""
+                            newSitePhpEnabled = true
                             onClearPendingSafUri()
                             showCreateDialog = false
                         }
@@ -419,6 +434,7 @@ fun SitesScreen(
             dismissButton = {
                 TextButton(onClick = {
                     showCreateDialog = false
+                    newSitePhpEnabled = true
                     onClearPendingSafUri()
                 }) {
                     Text("Cancel")
@@ -523,7 +539,7 @@ private fun WebsiteItemCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Port $nginxPort  \u2022  PHP: Phase 02  \u2022  ${site.engine.displayName}  \u2022  ${site.fileCount} files",
+                    text = "Port $nginxPort  \u2022  PHP: ${if (site.phpEnabled) "On" else "Off"}  \u2022  ${site.engine.displayName}  \u2022  ${site.fileCount} files",
                     fontSize = 11.sp,
                     color = A10TextSecondary
                 )

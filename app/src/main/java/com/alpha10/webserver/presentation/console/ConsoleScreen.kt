@@ -44,7 +44,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,6 +86,11 @@ enum class ConsoleTab(val label: String) {
     DIAGNOSTICS("Diagnostics")
 }
 
+private enum class TerminalMode(val label: String) {
+    APP_SHELL("App Shell"),
+    PHP_CLI("PHP CLI")
+}
+
 @Composable
 fun ConsoleScreen(
     statuses: Map<EngineType, EngineStatus>,
@@ -97,24 +104,30 @@ fun ConsoleScreen(
     appDataDir: String,
     onValidateNginx: () -> Unit,
     onVerifyNginx: () -> Unit,
+    onRunPhpCli: suspend (String) -> Result<String>,
     onRunDiagnostics: () -> Unit,
     onRefreshStatuses: () -> Unit,
     onNotify: (String, Boolean) -> Unit,
     onClearLogs: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     var activeTab by remember { mutableStateOf(ConsoleTab.LIVE_LOGS) }
+    var terminalMode by remember { mutableStateOf(TerminalMode.APP_SHELL) }
     var sourceFilter by remember { mutableStateOf("all") }
     var logsPaused by remember { mutableStateOf(false) }
     var frozenLogs by remember { mutableStateOf<List<LogEntry>>(emptyList()) }
     var errorSearchQuery by remember { mutableStateOf("") }
     var commandInput by remember { mutableStateOf("") }
-    val commandHistory = remember { mutableStateListOf("help", "status", "nginx -t", "sites") }
+    val appShellHistory = remember { mutableStateListOf("help", "status", "nginx -t", "sites") }
+    val phpCliHistory = remember {
+        mutableStateListOf("-v", "-m", "--ini", "-r \"echo phpversion();\"")
+    }
 
     val terminalLines = remember {
         mutableStateListOf(
-            "A10 Web Server Console v${BuildConfig.VERSION_NAME} [App Shell]",
-            "Type 'help' for local runtime inspection commands."
+            "A10 Web Server Console v${BuildConfig.VERSION_NAME}",
+            "Switch between App Shell and PHP CLI above."
         )
     }
 
@@ -144,17 +157,39 @@ fun ConsoleScreen(
     fun executeInspectorCommand(raw: String) {
         val cmd = raw.trim()
         if (cmd.isEmpty()) return
-        if (!commandHistory.contains(cmd)) {
-            commandHistory.add(0, cmd)
-            if (commandHistory.size > 8) commandHistory.removeAt(commandHistory.lastIndex)
+
+        if (terminalMode == TerminalMode.PHP_CLI) {
+            if (!phpCliHistory.contains(cmd)) {
+                phpCliHistory.add(0, cmd)
+                if (phpCliHistory.size > 8) phpCliHistory.removeAt(phpCliHistory.lastIndex)
+            }
+            if (cmd.equals("clear", ignoreCase = true)) {
+                terminalLines.clear()
+                return
+            }
+            val displayCmd = if (cmd.startsWith("php ", ignoreCase = true)) cmd else "php $cmd"
+            terminalLines.add("php@a10:~$ $displayCmd")
+            scope.launch {
+                onRunPhpCli(cmd).onSuccess { output ->
+                    output.lineSequence().take(120).forEach { terminalLines.add(it) }
+                }.onFailure { err ->
+                    terminalLines.add("ERROR: ${err.message ?: "PHP CLI failed"}")
+                }
+            }
+            return
+        }
+
+        if (!appShellHistory.contains(cmd)) {
+            appShellHistory.add(0, cmd)
+            if (appShellHistory.size > 8) appShellHistory.removeAt(appShellHistory.lastIndex)
         }
         terminalLines.add("a10@android:~$ $cmd")
         when (cmd.lowercase(Locale.US)) {
             "help" -> {
                 terminalLines.add("Local inspection commands:")
-                terminalLines.add("  status    - Live Nginx & engine summary")
+                terminalLines.add("  status    - Live Nginx, PHP CLI & PHP-FPM summary")
                 terminalLines.add("  nginx -t  - Validate nginx.conf syntax")
-                terminalLines.add("  verify    - Verify liba10_nginx.so & liba10_core.so")
+                terminalLines.add("  verify    - Verify native libraries")
                 terminalLines.add("  sites     - List registered local websites")
                 terminalLines.add("  paths     - Print nativeLibDir & appDataDir")
                 terminalLines.add("  diag      - Execute full diagnostics suite")
@@ -163,9 +198,12 @@ fun ConsoleScreen(
             "clear" -> terminalLines.clear()
             "status" -> {
                 val nginx = statuses[EngineType.NGINX]
-                terminalLines.add("Nginx: ${nginx?.state ?: EngineState.NOT_INSTALLED} (PID=${nginx?.pid ?: "-"}, port=$nginxPort, lan=$allowLan)")
-                terminalLines.add("Version: ${nginx?.version ?: "unknown"} | JNI Core: ${if (isNativeCoreLoaded) "loaded" else "not loaded"}")
-                terminalLines.add("PHP CLI/FPM: Phase 02 | Apache: Phase 03 | MariaDB: Phase 04")
+                val phpCli = statuses[EngineType.PHP_CLI]
+                val phpFpm = statuses[EngineType.PHP_FPM]
+                terminalLines.add("Nginx:   ${nginx?.state ?: EngineState.NOT_INSTALLED} (PID=${nginx?.pid ?: "-"}, port=$nginxPort, lan=$allowLan)")
+                terminalLines.add("PHP CLI: ${phpCli?.state ?: EngineState.NOT_INSTALLED} (v${phpCli?.version ?: "not verified"})")
+                terminalLines.add("PHP-FPM: ${phpFpm?.state ?: EngineState.NOT_INSTALLED} (PID=${phpFpm?.pid ?: "-"}, ${phpFpm?.bindAddress ?: "unix"})")
+                terminalLines.add("JNI Core: ${if (isNativeCoreLoaded) "loaded" else "not loaded"} | Apache: Phase 03 | DB: Phase 04")
             }
             "nginx -t" -> {
                 terminalLines.add("Running native nginx -t validation (check Live Logs)...")
@@ -186,8 +224,9 @@ fun ConsoleScreen(
                 } else {
                     websites.forEach { site ->
                         val mark = if (site.isActiveRoot) "*" else "-"
+                        val phpTag = if (site.phpEnabled) "PHP:ON" else "PHP:OFF"
                         val saf = site.safDisplayPath?.let { " [SAF: $it]" }.orEmpty()
-                        terminalLines.add("$mark ${site.name} (/${site.folderName}, ${site.fileCount} files)$saf")
+                        terminalLines.add("$mark ${site.name} (/${site.folderName}, $phpTag, ${site.fileCount} files)$saf")
                     }
                 }
             }
@@ -196,7 +235,7 @@ fun ConsoleScreen(
                 terminalLines.add("appDataDir:   $appDataDir")
             }
             else -> {
-                terminalLines.add("Unknown command '$cmd'. Arbitrary shell execution is disabled; type 'help'.")
+                terminalLines.add("Unknown command '$cmd'. Switch to PHP CLI mode for PHP commands or type 'help'.")
             }
         }
     }
@@ -313,7 +352,7 @@ fun ConsoleScreen(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf("all", "nginx", "installer", "app").forEach { src ->
+                                listOf("all", "nginx", "php", "installer", "app").forEach { src ->
                                     FilterChip(
                                         selected = sourceFilter == src,
                                         onClick = { sourceFilter = src },
@@ -431,7 +470,7 @@ fun ConsoleScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "App Shell Inspector",
+                                    text = if (terminalMode == TerminalMode.PHP_CLI) "PHP 8.3 CLI" else "App Shell Inspector",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = A10TextPrimary
                                 )
@@ -457,11 +496,23 @@ fun ConsoleScreen(
                             }
 
                             Spacer(modifier = Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TerminalMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = terminalMode == mode,
+                                        onClick = { terminalMode = mode },
+                                        label = { Text(mode.label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+                            val activePresets = if (terminalMode == TerminalMode.PHP_CLI) phpCliHistory else appShellHistory
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                commandHistory.forEach { preset ->
+                                activePresets.forEach { preset ->
                                     FilterChip(
                                         selected = false,
                                         onClick = { executeInspectorCommand(preset) },
@@ -485,7 +536,7 @@ fun ConsoleScreen(
                                         text = line,
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 12.sp,
-                                        color = if (line.startsWith("a10@android")) {
+                                        color = if (line.startsWith("a10@android") || line.startsWith("php@a10")) {
                                             A10SuccessGreen
                                         } else {
                                             Color(0xFFCBD5E1)
@@ -503,7 +554,16 @@ fun ConsoleScreen(
                                 OutlinedTextField(
                                     value = commandInput,
                                     onValueChange = { commandInput = it },
-                                    placeholder = { Text("Type 'help', 'status', 'nginx -t'...", fontSize = 12.sp) },
+                                    placeholder = {
+                                        Text(
+                                            text = if (terminalMode == TerminalMode.PHP_CLI) {
+                                                "Enter PHP args (e.g. -v, -m, -r \"echo 2+2;\")"
+                                            } else {
+                                                "Type 'help', 'status', 'nginx -t'..."
+                                            },
+                                            fontSize = 12.sp
+                                        )
+                                    },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
                                     colors = OutlinedTextFieldDefaults.colors(
@@ -530,7 +590,7 @@ fun ConsoleScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "PHP CLI, MariaDB Client, and MySQL Client console modes unlock in Phases 02–05.",
+                                text = "App Shell & PHP 8.3 CLI active. MariaDB Client and MySQL Client console modes unlock in Phases 04–05.",
                                 fontSize = 11.sp,
                                 color = A10TextSecondary
                             )

@@ -71,9 +71,81 @@ jobs:
           path: native/out/arm64-v8a/
           if-no-files-found: error
 
+  build-native-php:
+    name: Build Native PHP 8.3 (arm64-v8a)
+    runs-on: ubuntu-22.04
+    env:
+      NDK_VERSION: 26.3.11579264
+      ANDROID_API: 26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache native PHP arm64-v8a binaries
+        id: cache-php
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/out/arm64-v8a/liba10_php_cli.so
+            native/out/arm64-v8a/liba10_php_fpm.so
+            native/out/arm64-v8a/liba10_opcache*.so
+            native/out/arm64-v8a/PHP_SHA256SUMS
+          key: php-arm64-v8a-${{ hashFiles('native/php/**') }}
+
+      - name: Install host build tools
+        if: steps.cache-php.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl ca-certificates perl make file \
+            autoconf automake libtool pkg-config xz-utils cmake \
+            bison re2c python3
+
+      - name: Set up JDK 17
+        if: steps.cache-php.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK & Install NDK ${{ env.NDK_VERSION }}
+        if: steps.cache-php.outputs.cache-hit != 'true'
+        run: |
+          ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="${ANDROID_SDK}/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=${ANDROID_SDK}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK}" >> "$GITHUB_ENV"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Compile PHP CLI & PHP-FPM for arm64-v8a
+        if: steps.cache-php.outputs.cache-hit != 'true'
+        run: |
+          chmod +x native/php/build-php-android.sh
+          native/php/build-php-android.sh
+          sha256sum native/out/arm64-v8a/liba10_php_*.so > native/out/arm64-v8a/PHP_SHA256SUMS
+
+      - name: Verify PHP ELF binaries
+        run: |
+          test -f native/out/arm64-v8a/liba10_php_cli.so
+          test -f native/out/arm64-v8a/liba10_php_fpm.so
+          file native/out/arm64-v8a/liba10_php_cli.so | grep -q "ARM aarch64"
+          file native/out/arm64-v8a/liba10_php_fpm.so | grep -q "ARM aarch64"
+
+      - name: Upload PHP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: php-arm64-v8a
+          path: |
+            native/out/arm64-v8a/liba10_php_*.so
+            native/out/arm64-v8a/liba10_opcache*.so
+            native/out/arm64-v8a/PHP_SHA256SUMS
+          if-no-files-found: error
+
   build-android-apk:
     name: Build & Package Android APK
-    needs: build-native-nginx
+    needs: [ build-native-nginx, build-native-php ]
     runs-on: ubuntu-22.04
 
     env:
@@ -90,10 +162,16 @@ jobs:
           name: nginx-arm64-v8a
           path: app/src/main/jniLibs/arm64-v8a
 
-      - name: Stage Nginx binary and checksum metadata
+      - name: Download compiled PHP arm64-v8a binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: php-arm64-v8a
+          path: app/src/main/jniLibs/arm64-v8a
+
+      - name: Stage native binaries and clean metadata
         run: |
-          rm -f app/src/main/jniLibs/arm64-v8a/SHA256SUMS
-          chmod 755 app/src/main/jniLibs/arm64-v8a/liba10_nginx.so
+          rm -f app/src/main/jniLibs/arm64-v8a/SHA256SUMS app/src/main/jniLibs/arm64-v8a/PHP_SHA256SUMS
+          chmod 755 app/src/main/jniLibs/arm64-v8a/*.so
           ls -la app/src/main/jniLibs/arm64-v8a/
 
       - name: Set up JDK 17

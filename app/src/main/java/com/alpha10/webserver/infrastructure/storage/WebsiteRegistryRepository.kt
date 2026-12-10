@@ -4,6 +4,7 @@ import com.alpha10.webserver.domain.model.AppLanguage
 import com.alpha10.webserver.domain.model.AppThemeMode
 import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalFileEntry
+import com.alpha10.webserver.domain.model.PhpIniSettings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -19,6 +20,7 @@ data class PersistedWebsiteRecord(
     val safDisplayPath: String? = null,
     val port: Int = 8080,
     val engine: EngineType = EngineType.NGINX,
+    val phpEnabled: Boolean = false,
     val lastSyncedAt: Long? = null
 )
 
@@ -40,6 +42,9 @@ class WebsiteRegistryRepository(
 
     private val settingsFile: File
         get() = File(storageManager.metadataDir, "app_settings.json")
+
+    private val phpSettingsFile: File
+        get() = File(storageManager.metadataDir, "php_settings.json")
 
     fun loadWebsiteRecords(): List<PersistedWebsiteRecord> {
         storageManager.ensureDirectoryLayout()
@@ -102,6 +107,41 @@ class WebsiteRegistryRepository(
         val defaults = AppUserSettings()
         saveSettings(defaults)
         return defaults
+    }
+
+    fun loadPhpIniSettings(): PhpIniSettings {
+        storageManager.ensureDirectoryLayout()
+        if (!phpSettingsFile.exists()) return PhpIniSettings()
+        return runCatching {
+            val obj = JSONObject(phpSettingsFile.readText())
+            PhpIniSettings(
+                memoryLimit = obj.optString("memoryLimit", "128M").ifBlank { "128M" },
+                uploadMaxFilesize = obj.optString("uploadMaxFilesize", "32M").ifBlank { "32M" },
+                postMaxSize = obj.optString("postMaxSize", "32M").ifBlank { "32M" },
+                maxExecutionTime = obj.optInt("maxExecutionTime", 60).coerceIn(5, 3600),
+                maxInputTime = obj.optInt("maxInputTime", 60).coerceIn(5, 3600),
+                displayErrors = obj.optBoolean("displayErrors", true),
+                errorReporting = obj.optString("errorReporting", "E_ALL").ifBlank { "E_ALL" },
+                timezone = obj.optString("timezone", "UTC").ifBlank { "UTC" },
+                opcacheEnabled = obj.optBoolean("opcacheEnabled", true)
+            )
+        }.getOrDefault(PhpIniSettings())
+    }
+
+    fun savePhpIniSettings(settings: PhpIniSettings) {
+        storageManager.ensureDirectoryLayout()
+        val obj = JSONObject().apply {
+            put("memoryLimit", settings.memoryLimit)
+            put("uploadMaxFilesize", settings.uploadMaxFilesize)
+            put("postMaxSize", settings.postMaxSize)
+            put("maxExecutionTime", settings.maxExecutionTime)
+            put("maxInputTime", settings.maxInputTime)
+            put("displayErrors", settings.displayErrors)
+            put("errorReporting", settings.errorReporting)
+            put("timezone", settings.timezone)
+            put("opcacheEnabled", settings.opcacheEnabled)
+        }
+        phpSettingsFile.writeText(obj.toString(2))
     }
 
     fun listDirectory(dir: File): Result<List<LocalFileEntry>> = runCatching {
@@ -273,6 +313,7 @@ class WebsiteRegistryRepository(
                         safDisplayPath = item.optString("safDisplayPath", "").ifBlank { null },
                         port = item.optInt("port", 8080),
                         engine = EngineType.entries.firstOrNull { it.name == engineName } ?: EngineType.NGINX,
+                        phpEnabled = item.optBoolean("phpEnabled", false),
                         lastSyncedAt = if (item.has("lastSyncedAt") && !item.isNull("lastSyncedAt")) {
                             item.getLong("lastSyncedAt")
                         } else null
@@ -293,6 +334,7 @@ class WebsiteRegistryRepository(
                     put("safDisplayPath", rec.safDisplayPath ?: JSONObject.NULL)
                     put("port", rec.port)
                     put("engine", rec.engine.name)
+                    put("phpEnabled", rec.phpEnabled)
                     put("lastSyncedAt", rec.lastSyncedAt ?: JSONObject.NULL)
                 }
                 array.put(obj)

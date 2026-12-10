@@ -1,14 +1,14 @@
 package com.alpha10.webserver.domain.model
 
-enum class EngineState {
-    NOT_INSTALLED,
-    INSTALLING,
-    STOPPED,
-    STARTING,
-    RUNNING,
-    STOPPING,
-    ERROR,
-    UPDATING
+enum class EngineState(val label: String) {
+    NOT_INSTALLED("Not Installed"),
+    INSTALLING("Installing"),
+    STOPPED("Stopped"),
+    STARTING("Starting"),
+    RUNNING("Running"),
+    STOPPING("Stopping"),
+    ERROR("Error"),
+    UPDATING("Updating")
 }
 
 data class EngineStatus(

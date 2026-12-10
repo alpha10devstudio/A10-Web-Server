@@ -22,13 +22,13 @@ enum class EngineType(
         displayName = "PHP CLI",
         defaultPort = null,
         category = EngineCategory.PHP_RUNTIME,
-        phaseNote = "Scheduled for Phase 02 (v0.2.0)"
+        phaseNote = "Phase 02 CLI Runtime"
     ),
     PHP_FPM(
         displayName = "PHP-FPM",
         defaultPort = null,
         category = EngineCategory.PHP_RUNTIME,
-        phaseNote = "Scheduled for Phase 02 (v0.2.0)"
+        phaseNote = "Phase 02 FastCGI Daemon (Unix Socket)"
     ),
     MARIADB(
         displayName = "MariaDB",

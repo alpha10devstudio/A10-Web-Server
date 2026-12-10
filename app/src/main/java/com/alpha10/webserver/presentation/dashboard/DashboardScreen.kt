@@ -85,8 +85,13 @@ fun DashboardScreen(
     onStartNginx: () -> Unit,
     onStopNginx: () -> Unit,
     onRestartNginx: () -> Unit,
+    onStartPhpFpm: () -> Unit,
+    onStopPhpFpm: () -> Unit,
+    onStartAllServices: () -> Unit,
+    onStopAllServices: () -> Unit,
     onValidateNginx: () -> Unit,
     onVerifyNginx: () -> Unit,
+    onVerifyPhp: () -> Unit,
     onImportOfflinePackage: () -> Unit,
     onOpenSites: () -> Unit,
     onOpenActiveSiteFiles: () -> Unit,
@@ -103,7 +108,17 @@ fun DashboardScreen(
         type = EngineType.NGINX,
         state = EngineState.NOT_INSTALLED
     )
+    val phpFpmStatus = statuses[EngineType.PHP_FPM] ?: EngineStatus(
+        type = EngineType.PHP_FPM,
+        state = EngineState.NOT_INSTALLED
+    )
+    val phpCliStatus = statuses[EngineType.PHP_CLI] ?: EngineStatus(
+        type = EngineType.PHP_CLI,
+        state = EngineState.NOT_INSTALLED
+    )
+
     val isRunning = nginxStatus.state == EngineState.RUNNING
+    val isFpmRunning = phpFpmStatus.state == EngineState.RUNNING
     val localIpDisplay = "127.0.0.1:$nginxPort"
     val localIpUrl = "http://127.0.0.1:$nginxPort"
     val localhostUrl = "http://localhost:$nginxPort"
@@ -341,6 +356,14 @@ fun DashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
+                            onClick = if (isRunning || isFpmRunning) onStopAllServices else onStartAllServices,
+                            enabled = nginxStatus.isSupportedInCurrentBuild && !uiState.isBusy,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, A10SurfaceBorder)
+                        ) {
+                            Text(if (isRunning || isFpmRunning) "Stop All" else "Start All", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
                             onClick = onOpenActiveSiteConfig,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, A10SurfaceBorder)
@@ -370,6 +393,71 @@ fun DashboardScreen(
             }
         }
 
+        // PHP 8.3 Runtime Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
+                border = BorderStroke(1.dp, A10SurfaceBorder),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "PHP 8.3 Runtime",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = A10TextPrimary
+                            )
+                            Text(
+                                text = phpCliStatus.version?.let { "PHP $it • CLI & FastCGI (php-fpm.sock)" }
+                                    ?: phpFpmStatus.version?.let { "PHP $it • FastCGI" }
+                                    ?: "Native CLI & PHP-FPM Unix Socket",
+                                fontSize = 12.sp,
+                                color = A10TextSecondary
+                            )
+                        }
+                        EngineStatusPill(state = phpFpmStatus.state)
+                    }
+
+                    phpFpmStatus.errorMessage?.let { err ->
+                        Text(err, fontSize = 12.sp, color = A10ErrorRed)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = if (isFpmRunning) onStopPhpFpm else onStartPhpFpm,
+                            enabled = if (isFpmRunning) !uiState.isBusy else (phpFpmStatus.isSupportedInCurrentBuild && !uiState.isBusy),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isFpmRunning) A10ErrorRed else A10PrimaryBlue,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (isFpmRunning) "Stop PHP-FPM" else "Start PHP-FPM", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = onVerifyPhp,
+                            enabled = !uiState.isBusy,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, A10SurfaceBorder),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Verify PHP", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
         // 1.5 + 1.6 + 1.8 Summary Grid (Websites, PHP Status, Database Status, Resource Monitor)
         item {
             Row(
@@ -384,12 +472,28 @@ fun DashboardScreen(
                     onClick = onOpenSites,
                     modifier = Modifier.weight(1f)
                 )
+                val phpValueText = when {
+                    isFpmRunning -> "Running"
+                    phpFpmStatus.isSupportedInCurrentBuild || phpCliStatus.isSupportedInCurrentBuild ->
+                        "PHP ${phpCliStatus.version ?: phpFpmStatus.version ?: "8.3"}"
+                    else -> "Not Installed"
+                }
+                val phpSubtitleText = when {
+                    isFpmRunning -> "PHP-FPM PID ${phpFpmStatus.pid ?: "-"} • Socket"
+                    phpFpmStatus.isSupportedInCurrentBuild -> "CLI & FPM Ready (Stopped)"
+                    else -> "Build native PHP arm64-v8a"
+                }
+                val phpColor = when {
+                    isFpmRunning -> A10SuccessGreen
+                    phpFpmStatus.isSupportedInCurrentBuild -> Color(0xFF93C5FD)
+                    else -> A10WarningAmber
+                }
                 DashboardStatCard(
                     title = "PHP STATUS",
-                    value = "Not Installed",
-                    subtitle = "CLI & FPM \u2022 Phase 02",
-                    valueColor = A10WarningAmber,
-                    onClick = null,
+                    value = phpValueText,
+                    subtitle = phpSubtitleText,
+                    valueColor = phpColor,
+                    onClick = onOpenActiveSiteConfig,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -482,8 +586,17 @@ fun DashboardScreen(
                         color = A10TextPrimary
                     )
                     ServiceRow("Nginx HTTP Server", "Port $nginxPort", nginxStatus.state)
+                    ServiceRow(
+                        "PHP-FPM (FastCGI)",
+                        phpFpmStatus.version?.let { "PHP $it • ${phpFpmStatus.bindAddress ?: "unix socket"}" } ?: "Unix Domain Socket",
+                        phpFpmStatus.state
+                    )
+                    ServiceRow(
+                        "PHP CLI",
+                        phpCliStatus.version?.let { "PHP $it • Console & Scripts" } ?: "PHP 8.3 CLI",
+                        phpCliStatus.state
+                    )
                     ServiceRow("Apache HTTP Server", "Phase 03", EngineState.NOT_INSTALLED)
-                    ServiceRow("PHP CLI / PHP-FPM", "Phase 02", EngineState.NOT_INSTALLED)
                     ServiceRow("MariaDB Server", "Port 3306 (Phase 04)", EngineState.NOT_INSTALLED)
                     ServiceRow("MySQL (Experimental)", "Port 3307 (Phase 05)", EngineState.NOT_INSTALLED)
                 }

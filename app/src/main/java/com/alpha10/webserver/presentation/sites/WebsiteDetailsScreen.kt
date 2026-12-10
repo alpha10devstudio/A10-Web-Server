@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -94,11 +97,16 @@ enum class WebsiteDetailTab(val label: String) {
     MANAGE("Manage")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WebsiteDetailsScreen(
     website: LocalWebsite,
     initialTab: WebsiteDetailTab,
     nginxState: EngineState,
+    phpFpmState: EngineState,
+    phpCliState: EngineState,
+    phpVersion: String?,
+    phpExtensions: List<String>,
     nginxPort: Int,
     allowLan: Boolean,
     lanAddresses: List<String>,
@@ -108,6 +116,10 @@ fun WebsiteDetailsScreen(
     onStartNginx: () -> Unit,
     onStopNginx: () -> Unit,
     onRestartNginx: () -> Unit,
+    onStartPhpFpm: () -> Unit,
+    onStopPhpFpm: () -> Unit,
+    onToggleWebsitePhp: (String, Boolean) -> Unit,
+    onCreateSampleInfoPhp: (String) -> Unit,
     onActivateSite: (String) -> Unit,
     onValidateNginx: () -> Unit,
     onSyncFromSaf: (String) -> Unit,
@@ -121,7 +133,9 @@ fun WebsiteDetailsScreen(
     onRenameFile: suspend (File, String) -> Result<File>,
     onDeleteFile: suspend (File) -> Result<Unit>,
     onReadNginxLog: suspend (String) -> String,
+    onReadPhpLog: suspend (String) -> String,
     onOpenFileEditor: (File) -> Unit,
+    onOpenGlobalPhpSettings: () -> Unit,
     onNotify: (String, Boolean) -> Unit,
     onDismissBanner: () -> Unit
 ) {
@@ -134,6 +148,8 @@ fun WebsiteDetailsScreen(
     var dirEntries by remember { mutableStateOf<List<LocalFileEntry>>(emptyList()) }
     var accessLogText by remember { mutableStateOf("") }
     var errorLogText by remember { mutableStateOf("") }
+    var fpmErrorLogText by remember { mutableStateOf("") }
+    var phpErrorLogText by remember { mutableStateOf("") }
     var selectedLogKind by remember { mutableStateOf("access") }
 
     var showNewFileDialog by remember { mutableStateOf(false) }
@@ -161,6 +177,8 @@ fun WebsiteDetailsScreen(
         } else if (selectedTab == WebsiteDetailTab.LOGS) {
             accessLogText = onReadNginxLog("access.log")
             errorLogText = onReadNginxLog("error.log")
+            fpmErrorLogText = onReadPhpLog("php-fpm-error.log")
+            phpErrorLogText = onReadPhpLog("php-error.log")
         }
     }
 
@@ -588,15 +606,137 @@ fun WebsiteDetailsScreen(
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("PHP 8.3 FastCGI", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
+                                StatusDotPill(
+                                    text = phpFpmState.label,
+                                    color = when (phpFpmState) {
+                                        EngineState.RUNNING -> A10SuccessGreen
+                                        EngineState.STOPPED -> Color(0xFF60A5FA)
+                                        EngineState.ERROR -> A10ErrorRed
+                                        else -> A10WarningAmber
+                                    }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Enable PHP for '${website.name}'", color = A10TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                    Text("Routes .php requests through Nginx -> PHP-FPM Unix socket", color = A10TextSecondary, fontSize = 11.sp)
+                                }
+                                Switch(
+                                    checked = website.phpEnabled,
+                                    enabled = !uiState.isBusy,
+                                    onCheckedChange = { onToggleWebsitePhp(website.id, it) }
+                                )
+                            }
+
+                            ConfigRow("PHP Version", phpVersion ?: "PHP 8.3 (${phpCliState.label})")
+                            ConfigRow("PHP CLI Runtime", phpCliState.label)
+                            ConfigRow("FastCGI Transport", "Unix Domain Socket (php-fpm.sock)")
+
+                            val infoPhpExists = File(website.directory, "info.php").exists()
+                            val infoUrl = "$localIpUrl/info.php"
+                            if (website.phpEnabled && infoPhpExists) {
+                                ClickableAddressLine(
+                                    label = "Test PHP Page (info.php)",
+                                    url = infoUrl,
+                                    enabled = isServingThisSite && phpFpmState == EngineState.RUNNING,
+                                    onOpen = { runCatching { uriHandler.openUri(infoUrl) } },
+                                    onCopy = {
+                                        clipboard.setText(AnnotatedString(infoUrl))
+                                        onNotify("Copied $infoUrl", false)
+                                    }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val fpmRunning = phpFpmState == EngineState.RUNNING
+                                Button(
+                                    onClick = if (fpmRunning) onStopPhpFpm else onStartPhpFpm,
+                                    enabled = !uiState.isBusy && (fpmRunning || phpFpmState != EngineState.NOT_INSTALLED),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (fpmRunning) A10ErrorRed else A10PrimaryBlue
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (fpmRunning) "Stop PHP-FPM" else "Start PHP-FPM", fontSize = 12.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = { onCreateSampleInfoPhp(website.id) },
+                                    enabled = !uiState.isBusy,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, A10SurfaceBorder),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (infoPhpExists) "Reset info.php" else "Create info.php", fontSize = 12.sp)
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = onOpenGlobalPhpSettings,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, A10SurfaceBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Configure Global php.ini Settings", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
+                        border = BorderStroke(1.dp, A10SurfaceBorder),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("PHP Runtime Settings", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
-                            ConfigRow("PHP Status", "Not Installed (Scheduled for Phase 02 — v0.2.0)")
-                            ConfigRow("PHP-FPM Integration", "Unix domain socket FastCGI ready in Phase 02")
-                            Text(
-                                text = "Per Architecture Rule 13, PHP toggles and php.ini settings unlock once PHP CLI & PHP-FPM Android binaries are built and verified in Phase 02.",
-                                fontSize = 12.sp,
-                                color = A10TextSecondary
-                            )
+                            Text("Compiled PHP Extensions", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
+                            if (phpExtensions.isEmpty()) {
+                                Text(
+                                    text = "No extension list loaded yet. Verify PHP 8.3 CLI in Console or Settings to inspect active modules.",
+                                    fontSize = 12.sp,
+                                    color = A10TextSecondary
+                                )
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    phpExtensions.forEach { ext ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(A10SurfaceElevated)
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = ext,
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = Color(0xFF93C5FD)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -604,21 +744,39 @@ fun WebsiteDetailsScreen(
 
             WebsiteDetailTab.LOGS -> {
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         FilterChip(
                             selected = selectedLogKind == "access",
                             onClick = { selectedLogKind = "access" },
-                            label = { Text("Access Logs") }
+                            label = { Text("Nginx Access") }
                         )
                         FilterChip(
                             selected = selectedLogKind == "error",
                             onClick = { selectedLogKind = "error" },
-                            label = { Text("Error Logs") }
+                            label = { Text("Nginx Error") }
+                        )
+                        FilterChip(
+                            selected = selectedLogKind == "php_fpm",
+                            onClick = { selectedLogKind = "php_fpm" },
+                            label = { Text("PHP-FPM Log") }
+                        )
+                        FilterChip(
+                            selected = selectedLogKind == "php_err",
+                            onClick = { selectedLogKind = "php_err" },
+                            label = { Text("PHP Errors") }
                         )
                     }
                 }
                 item {
-                    val body = if (selectedLogKind == "access") accessLogText else errorLogText
+                    val body = when (selectedLogKind) {
+                        "access" -> accessLogText
+                        "error" -> errorLogText
+                        "php_fpm" -> fpmErrorLogText
+                        else -> phpErrorLogText
+                    }
                     Card(
                         colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
                         border = BorderStroke(1.dp, A10SurfaceBorder),
