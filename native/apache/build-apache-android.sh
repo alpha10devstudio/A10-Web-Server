@@ -245,7 +245,8 @@ def neutralize_targets(text: str, targets: tuple[str, ...]) -> str:
 
 mk = Path("Makefile")
 src = neutralize_targets(mk.read_text(), ("tools/gen_test_char@EXEEXT@", "tools/gen_test_char"))
-src = src.replace("-lpthread", "").replace("-lrt", "").replace("-lcrypt", "")
+import re
+src = re.sub(r"(?<![A-Za-z0-9_-])-l(?:pthread|rt|crypt)(?![A-Za-z0-9_-])", "", src)
 mk.write_text(src)
 PYEOF
 
@@ -255,12 +256,17 @@ PYEOF
   make -j"${CPUS}"
   make install
 
-  # Strip -lpthread/-lrt/-lcrypt from staged APR build metadata for Android Bionic
-  for f in "${STAGE_DIR}/bin/apr-1-config" "${STAGE_DIR}/lib/libapr-1.la" "${STAGE_DIR}/build-1/apr_rules.mk"; do
-    if [[ -f "${f}" ]]; then
-      sed -i 's/-lpthread//g; s/-lrt//g; s/-lcrypt//g' "${f}"
-    fi
-  done
+  # Strip -lpthread/-lrt/-lcrypt from staged APR build metadata for Android Bionic (preserve -lcrypto!)
+  python3 - "${STAGE_DIR}/bin/apr-1-config" "${STAGE_DIR}/lib/libapr-1.la" "${STAGE_DIR}/build-1/apr_rules.mk" <<'PYEOF'
+from pathlib import Path
+import re, sys
+
+pat = re.compile(r"(?<![A-Za-z0-9_-])-l(?:pthread|rt|crypt)(?![A-Za-z0-9_-])")
+for arg in sys.argv[1:]:
+    p = Path(arg)
+    if p.is_file():
+        p.write_text(pat.sub("", p.read_text()))
+PYEOF
   popd >/dev/null
 fi
 
@@ -299,15 +305,29 @@ if [[ ! -f "${STAGE_DIR}/lib/libaprutil-1.a" ]]; then
       --without-odbc \
       --without-ldap
 
-  sed -i 's/-lpthread//g; s/-lrt//g; s/-lcrypt//g' Makefile build/rules.mk 2>/dev/null || true
+  python3 - Makefile build/rules.mk <<'PYEOF'
+from pathlib import Path
+import re, sys
+
+pat = re.compile(r"(?<![A-Za-z0-9_-])-l(?:pthread|rt|crypt)(?![A-Za-z0-9_-])")
+for arg in sys.argv[1:]:
+    p = Path(arg)
+    if p.is_file():
+        p.write_text(pat.sub("", p.read_text()))
+PYEOF
   make -j"${CPUS}"
   make install
 
-  for f in "${STAGE_DIR}/bin/apu-1-config" "${STAGE_DIR}/lib/libaprutil-1.la" "${STAGE_DIR}/lib/pkgconfig/apr-util-1.pc"; do
-    if [[ -f "${f}" ]]; then
-      sed -i 's/-lpthread//g; s/-lrt//g; s/-lcrypt//g' "${f}"
-    fi
-  done
+  python3 - "${STAGE_DIR}/bin/apu-1-config" "${STAGE_DIR}/lib/libaprutil-1.la" "${STAGE_DIR}/lib/pkgconfig/apr-util-1.pc" <<'PYEOF'
+from pathlib import Path
+import re, sys
+
+pat = re.compile(r"(?<![A-Za-z0-9_-])-l(?:pthread|rt|crypt)(?![A-Za-z0-9_-])")
+for arg in sys.argv[1:]:
+    p = Path(arg)
+    if p.is_file():
+        p.write_text(pat.sub("", p.read_text()))
+PYEOF
   popd >/dev/null
 fi
 
@@ -363,6 +383,7 @@ gcc -O2 ${APR_INCLUDES} ${APU_INCLUDES} -I"${STAGE_DIR}/include" server/gen_test
 
 python3 - <<'PYEOF'
 from pathlib import Path
+import re
 
 def neutralize_targets(text: str, targets: tuple[str, ...]) -> str:
     out = []
@@ -383,11 +404,11 @@ def neutralize_targets(text: str, targets: tuple[str, ...]) -> str:
 server_mk = Path("server/Makefile")
 server_mk.write_text(neutralize_targets(server_mk.read_text(), ("gen_test_char", "test_char.h")))
 
+pat = re.compile(r"(?<![A-Za-z0-9_-])-l(?:pthread|rt|crypt)(?![A-Za-z0-9_-])")
 for path_str in ["build/config_vars.mk", "Makefile", "server/Makefile"]:
     p = Path(path_str)
     if p.exists():
-        txt = p.read_text()
-        txt = txt.replace("-lpthread", "").replace("-lrt", "").replace("-lcrypt", "")
+        txt = pat.sub("", p.read_text())
         if path_str == "Makefile":
             # Build os, server, and modules without support CLI binaries (htpasswd/ab/etc.)
             lines = []
