@@ -159,6 +159,7 @@ if [[ ! -f "${STAGE_DIR}/lib/libxml2.a" ]]; then
   tar -xJf "${SRC_DIR}/libxml2-${LIBXML2_VERSION}.tar.xz" -C "${WORK_DIR}"
   pushd "${WORK_DIR}/libxml2-${LIBXML2_VERSION}" >/dev/null
   CC="${CC}" AR="${AR}" RANLIB="${RANLIB}" \
+    CPPFLAGS="-I${STAGE_DIR}/include" \
     CFLAGS="-fPIC -O2 -I${STAGE_DIR}/include" \
     LDFLAGS="-L${STAGE_DIR}/lib" \
     ./configure \
@@ -200,6 +201,7 @@ if [[ ! -f "${STAGE_DIR}/lib/libpng16.a" ]]; then
   tar -xJf "${SRC_DIR}/libpng-${LIBPNG_VERSION}.tar.xz" -C "${WORK_DIR}"
   pushd "${WORK_DIR}/libpng-${LIBPNG_VERSION}" >/dev/null
   CC="${CC}" AR="${AR}" RANLIB="${RANLIB}" \
+    CPPFLAGS="-I${STAGE_DIR}/include" \
     CFLAGS="-fPIC -O2 -I${STAGE_DIR}/include" \
     LDFLAGS="-L${STAGE_DIR}/lib" \
     ./configure \
@@ -207,6 +209,8 @@ if [[ ! -f "${STAGE_DIR}/lib/libpng16.a" ]]; then
       --prefix="${STAGE_DIR}" \
       --enable-static \
       --disable-shared \
+      --disable-tools \
+      --disable-tests \
       --enable-arm-neon=yes
   make -j"${CPUS}"
   make install
@@ -220,6 +224,7 @@ if [[ ! -f "${STAGE_DIR}/lib/libcurl.a" ]]; then
   tar -xzf "${SRC_DIR}/curl-${CURL_VERSION}.tar.gz" -C "${WORK_DIR}"
   pushd "${WORK_DIR}/curl-${CURL_VERSION}" >/dev/null
   CC="${CC}" AR="${AR}" RANLIB="${RANLIB}" \
+    CPPFLAGS="-I${STAGE_DIR}/include" \
     CFLAGS="-fPIC -O2 -I${STAGE_DIR}/include" \
     LDFLAGS="-L${STAGE_DIR}/lib" \
     LIBS="-ldl" \
@@ -255,6 +260,11 @@ if [[ ! -f "${STAGE_DIR}/lib/libzip.a" ]]; then
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="${STAGE_DIR}" \
     -DCMAKE_PREFIX_PATH="${STAGE_DIR}" \
+    -DZLIB_INCLUDE_DIR="${STAGE_DIR}/include" \
+    -DZLIB_LIBRARY="${STAGE_DIR}/lib/libz.a" \
+    -DOPENSSL_INCLUDE_DIR="${STAGE_DIR}/include" \
+    -DOPENSSL_SSL_LIBRARY="${STAGE_DIR}/lib/libssl.a" \
+    -DOPENSSL_CRYPTO_LIBRARY="${STAGE_DIR}/lib/libcrypto.a" \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DBUILD_SHARED_LIBS=OFF \
     -DENABLE_OPENSSL=ON \
@@ -344,7 +354,6 @@ export php_cv_have_pcre2_jit=no
   --enable-fileinfo \
   --enable-filter \
   --enable-gd \
-  --with-png-dir="${STAGE_DIR}" \
   --enable-mbstring \
   --enable-mysqlnd \
   --with-mysqli=mysqlnd \
