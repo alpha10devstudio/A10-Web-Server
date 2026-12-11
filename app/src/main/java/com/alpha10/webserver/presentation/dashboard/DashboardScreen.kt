@@ -86,6 +86,7 @@ fun DashboardScreen(
     allowLan: Boolean,
     lanAddresses: List<String>,
     websiteCount: Int,
+    mariadbDatabasesCount: Int,
     activeWebsiteFolder: String,
     deviceMetrics: DeviceMetrics,
     onSelectWebEngine: (EngineType) -> Unit,
@@ -129,10 +130,16 @@ fun DashboardScreen(
         type = EngineType.PHP_CLI,
         state = EngineState.NOT_INSTALLED
     )
+    val mariaDbStatus = statuses[EngineType.MARIADB] ?: EngineStatus(
+        type = EngineType.MARIADB,
+        state = EngineState.NOT_INSTALLED,
+        port = 3306
+    )
 
     val isApacheSelected = activeWebEngine == EngineType.APACHE
     val isRunning = activeWebStatus.state == EngineState.RUNNING
     val isFpmRunning = phpFpmStatus.state == EngineState.RUNNING
+    val isMariaRunning = mariaDbStatus.state == EngineState.RUNNING
     val localIpDisplay = "127.0.0.1:$nginxPort"
     val localIpUrl = "http://127.0.0.1:$nginxPort"
     val localhostUrl = "http://localhost:$nginxPort"
@@ -430,12 +437,12 @@ fun DashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            onClick = if (isRunning || isFpmRunning) onStopAllServices else onStartAllServices,
+                            onClick = if (isRunning || isFpmRunning || isMariaRunning) onStopAllServices else onStartAllServices,
                             enabled = activeWebStatus.isSupportedInCurrentBuild && !uiState.isBusy,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, A10SurfaceBorder)
                         ) {
-                            Text(if (isRunning || isFpmRunning) "Stop All" else "Start All", fontSize = 12.sp)
+                            Text(if (isRunning || isFpmRunning || isMariaRunning) "Stop All" else "Start All", fontSize = 12.sp)
                         }
                         OutlinedButton(
                             onClick = onOpenActiveSiteConfig,
@@ -587,11 +594,27 @@ fun DashboardScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                val dbValueText = when {
+                    isMariaRunning -> "01 Running"
+                    mariaDbStatus.isSupportedInCurrentBuild -> "Ready (Stopped)"
+                    else -> "Not Installed"
+                }
+                val dbPort = mariaDbStatus.port ?: 3306
+                val dbSubtitleText = when {
+                    isMariaRunning -> "MariaDB :$dbPort \u2022 $mariadbDatabasesCount DB(s)"
+                    mariaDbStatus.isSupportedInCurrentBuild -> "MariaDB :$dbPort (${mariaDbStatus.bindAddress ?: "127.0.0.1"})"
+                    else -> "MariaDB 10.11 \u2022 Build native arm64"
+                }
+                val dbValueColor = when {
+                    isMariaRunning -> A10SuccessGreen
+                    mariaDbStatus.isSupportedInCurrentBuild -> Color(0xFF93C5FD)
+                    else -> A10WarningAmber
+                }
                 DashboardStatCard(
                     title = "DATABASE",
-                    value = "00 Running",
-                    subtitle = "MariaDB / MySQL \u2022 Phase 04",
-                    valueColor = A10TextSecondary,
+                    value = dbValueText,
+                    subtitle = dbSubtitleText,
+                    valueColor = dbValueColor,
                     onClick = onOpenDatabase,
                     modifier = Modifier.weight(1f)
                 )
@@ -694,7 +717,14 @@ fun DashboardScreen(
                         phpCliStatus.version?.let { "PHP $it \u2022 Console & Scripts" } ?: "PHP 8.3 CLI",
                         phpCliStatus.state
                     )
-                    ServiceRow("MariaDB Server", "Port 3306 (Phase 04)", EngineState.NOT_INSTALLED)
+                    ServiceRow(
+                        name = "MariaDB Server",
+                        meta = buildString {
+                            append(mariaDbStatus.version?.let { "v$it \u2022 " } ?: "")
+                            append("${mariaDbStatus.bindAddress ?: "127.0.0.1"}:${mariaDbStatus.port ?: 3306}")
+                        },
+                        state = mariaDbStatus.state
+                    )
                     ServiceRow("MySQL (Experimental)", "Port 3307 (Phase 05)", EngineState.NOT_INSTALLED)
                 }
             }

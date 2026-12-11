@@ -46,12 +46,17 @@ class A10ServerForegroundService : Service() {
             com.alpha10.webserver.domain.model.EngineType.NGINX,
             com.alpha10.webserver.domain.model.EngineType.APACHE
         ).firstOrNull { statuses[it]?.state == EngineState.RUNNING }
+        val mariaDbRunning = statuses[com.alpha10.webserver.domain.model.EngineType.MARIADB]?.state == EngineState.RUNNING
+        val mariaDbPort = coreManager.mariadbSettings.value.port
         val runningCount = statuses.values.count { it.state == EngineState.RUNNING }
         val port = coreManager.nginxPort.value
         val notification = buildNotification(
             contentText = when {
+                runningWebEngine != null && mariaDbRunning ->
+                    "${runningWebEngine.displayName} (:$port) & MariaDB (:$mariaDbPort) running"
                 runningWebEngine != null -> "${runningWebEngine.displayName} running on http://127.0.0.1:$port"
-                runningCount > 0 -> "${activeEngine.displayName} services active ($runningCount running)"
+                mariaDbRunning -> "MariaDB running on 127.0.0.1:$mariaDbPort"
+                runningCount > 0 -> "${activeEngine.displayName} stack active ($runningCount running)"
                 else -> "A10 Server Supervisor active"
             }
         )

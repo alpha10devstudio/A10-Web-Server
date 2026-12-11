@@ -12,6 +12,7 @@ class A10StorageManager(private val context: Context) {
     val apacheRuntimeDir: File = File(runtimeDir, "apache")
     val phpRuntimeDir: File = File(runtimeDir, "php")
     val mariadbRuntimeDir: File = File(runtimeDir, "mariadb")
+    val mariadbShareDir: File = File(mariadbRuntimeDir, "share")
     val mysqlRuntimeDir: File = File(runtimeDir, "mysql")
 
     val websitesDir: File = File(rootDir, "websites")
@@ -34,6 +35,7 @@ class A10StorageManager(private val context: Context) {
 
     val logsDir: File = File(rootDir, "logs")
     val backupsDir: File = File(rootDir, "backups")
+    val mariadbBackupsDir: File = File(backupsDir, "mariadb")
     val tempDir: File = File(rootDir, "temp")
     val nginxTempDir: File = File(tempDir, "nginx")
     val apacheTempDir: File = File(tempDir, "apache")
@@ -41,6 +43,7 @@ class A10StorageManager(private val context: Context) {
     val phpTempDir: File = File(tempDir, "php")
     val phpSessionDir: File = File(phpTempDir, "sessions")
     val phpOpcacheDir: File = File(phpTempDir, "opcache")
+    val mariadbTempDir: File = File(tempDir, "mariadb")
     val metadataDir: File = File(rootDir, "metadata")
 
     val nativeLibraryDir: File
@@ -61,6 +64,8 @@ class A10StorageManager(private val context: Context) {
             File(apacheRuntimeDir, "logs"),
             phpRuntimeDir,
             mariadbRuntimeDir,
+            mariadbShareDir,
+            File(mariadbShareDir, "english"),
             mysqlRuntimeDir,
             websitesDir,
             defaultWebsiteDir,
@@ -86,6 +91,7 @@ class A10StorageManager(private val context: Context) {
             File(logsDir, "mysql"),
             File(logsDir, "installer"),
             backupsDir,
+            mariadbBackupsDir,
             tempDir,
             nginxTempDir,
             File(nginxTempDir, "client_body"),
@@ -98,6 +104,7 @@ class A10StorageManager(private val context: Context) {
             phpTempDir,
             phpSessionDir,
             phpOpcacheDir,
+            mariadbTempDir,
             metadataDir
         )
         requiredDirs.forEach { dir ->

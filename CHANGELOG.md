@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0] - Phase 04: MariaDB Database
+### Added
+- Native Android NDK `arm64-v8a` cross-compilation pipeline (`mariadb-build.yml`, `build-mariadb-android.sh`, `android-build.yml`) for MariaDB `10.11.10` (`liba10_mariadbd.so`, `liba10_mariadb.so`, `liba10_mariadb_dump.so`) with bundled offline `mariadb-share` assets (`errmsg.sys` and bootstrap system table SQL).
+- Native C++ JNI `nativeExecWithIo` helper in `liba10_core.so` for shell-free stdin/stdout file redirection when bootstrapping MariaDB, executing SQL batches, and importing `.sql` dumps.
+- `MariaDbEngine`, `MariaDbConfigGenerator`, and `MariaDbInputValidator` with strictly isolated storage under `files/a10/database/mariadb/`, localhost default binding (`127.0.0.1:3306`), protected `chmod 0600` admin defaults file (`.a10_client.cnf`), and Android-safe InnoDB settings (`innodb_use_native_aio=0`, `innodb_flush_method=fsync`).
+- Full Database Manager UI (`DatabaseScreen`) with Engines, Databases, Users, SQL Runner, and Backups & Logs tabs, schema/user/privilege management, table inspector, root password configuration, logical `.sql` backup/restore, SAF `.sql` export/import, and `my.cnf` editor in Settings.
+- Unit tests in `MariaDbInputValidatorTest` and `MariaDbConfigGeneratorTest`.
+
 ## [0.3.0] - Phase 03: Apache HTTP Server
 ### Added
 - Cross-compilation pipeline for Apache HTTP Server `2.4.62` (`APR 1.7.5`, `APR-util 1.6.3`, `Expat 2.6.4`, `PCRE2 10.44`, `OpenSSL 3.3.2`, `zlib 1.3.1`) targeting `arm64-v8a` (`liba10_apache.so`).

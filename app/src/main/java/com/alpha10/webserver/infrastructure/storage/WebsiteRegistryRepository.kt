@@ -5,6 +5,7 @@ import com.alpha10.webserver.domain.model.AppLanguage
 import com.alpha10.webserver.domain.model.AppThemeMode
 import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalFileEntry
+import com.alpha10.webserver.domain.model.MariaDbSettings
 import com.alpha10.webserver.domain.model.PhpIniSettings
 import org.json.JSONArray
 import org.json.JSONObject
@@ -52,6 +53,9 @@ class WebsiteRegistryRepository(
 
     private val apacheSettingsFile: File
         get() = File(storageManager.metadataDir, "apache_settings.json")
+
+    private val mariadbSettingsFile: File
+        get() = File(storageManager.metadataDir, "mariadb_settings.json")
 
     fun loadWebsiteRecords(): List<PersistedWebsiteRecord> {
         storageManager.ensureDirectoryLayout()
@@ -192,6 +196,37 @@ class WebsiteRegistryRepository(
         apacheSettingsFile.writeText(obj.toString(2))
     }
 
+    fun loadMariaDbSettings(): MariaDbSettings {
+        storageManager.ensureDirectoryLayout()
+        if (!mariadbSettingsFile.exists()) return MariaDbSettings()
+        return runCatching {
+            val obj = JSONObject(mariadbSettingsFile.readText())
+            MariaDbSettings(
+                port = obj.optInt("port", 3306).coerceIn(1024, 65535),
+                allowLan = obj.optBoolean("allowLan", false),
+                charset = obj.optString("charset", "utf8mb4").ifBlank { "utf8mb4" },
+                collation = obj.optString("collation", "utf8mb4_unicode_ci").ifBlank { "utf8mb4_unicode_ci" },
+                innodbBufferPoolSizeMb = obj.optInt("innodbBufferPoolSizeMb", 64).coerceIn(16, 512),
+                maxConnections = obj.optInt("maxConnections", 50).coerceIn(10, 200),
+                hasRootPassword = obj.optBoolean("hasRootPassword", false)
+            )
+        }.getOrDefault(MariaDbSettings())
+    }
+
+    fun saveMariaDbSettings(settings: MariaDbSettings) {
+        storageManager.ensureDirectoryLayout()
+        val obj = JSONObject().apply {
+            put("port", settings.port)
+            put("allowLan", settings.allowLan)
+            put("charset", settings.charset)
+            put("collation", settings.collation)
+            put("innodbBufferPoolSizeMb", settings.innodbBufferPoolSizeMb)
+            put("maxConnections", settings.maxConnections)
+            put("hasRootPassword", settings.hasRootPassword)
+        }
+        mariadbSettingsFile.writeText(obj.toString(2))
+    }
+
     fun listDirectory(dir: File): Result<List<LocalFileEntry>> = runCatching {
         ensureInsideAllowedSandbox(dir)
         require(dir.exists() && dir.isDirectory) { "Directory does not exist: ${dir.name}" }
@@ -303,10 +338,14 @@ class WebsiteRegistryRepository(
         val canonical = target.canonicalPath
         val allowedRoots = listOf(
             storageManager.websitesDir.canonicalPath,
-            storageManager.configDir.canonicalPath
+            storageManager.configDir.canonicalPath,
+            storageManager.mariadbConfigDir.canonicalPath
         )
         require(allowedRoots.any { root -> canonical == root || canonical.startsWith("$root${File.separator}") }) {
             "Access outside app websites/config sandbox is blocked"
+        }
+        require(target.name != ".a10_client.cnf") {
+            "Protected credential file cannot be edited directly"
         }
     }
 

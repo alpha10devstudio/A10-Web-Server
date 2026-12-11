@@ -375,6 +375,137 @@ Java_com_alpha10_webserver_infrastructure_nativebridge_NativeProcessSupervisor_n
     return env->NewObject(resultCls, ctor, exitCode, jOut, jErr);
 }
 
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_alpha10_webserver_infrastructure_nativebridge_NativeProcessSupervisor_nativeExecWithIo(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring jExecutable,
+    jobjectArray jArgs,
+    jobjectArray jEnvVars,
+    jstring jWorkingDir,
+    jstring jStdinFilePath,
+    jstring jStdoutFilePath
+) {
+    jclass resultCls = env->FindClass("com/alpha10/webserver/infrastructure/nativebridge/NativeExecResult");
+    jmethodID ctor = env->GetMethodID(resultCls, "<init>", "(ILjava/lang/String;Ljava/lang/String;)V");
+
+    if (jExecutable == nullptr) {
+        jstring empty = env->NewStringUTF("");
+        jstring errStr = env->NewStringUTF("Executable path is null");
+        return env->NewObject(resultCls, ctor, -EINVAL, empty, errStr);
+    }
+
+    const char* execC = env->GetStringUTFChars(jExecutable, nullptr);
+    const char* workDirC = jWorkingDir ? env->GetStringUTFChars(jWorkingDir, nullptr) : nullptr;
+    const char* stdinC = jStdinFilePath ? env->GetStringUTFChars(jStdinFilePath, nullptr) : nullptr;
+    const char* stdoutC = jStdoutFilePath ? env->GetStringUTFChars(jStdoutFilePath, nullptr) : nullptr;
+
+    std::string executable(execC ? execC : "");
+    std::string workingDir(workDirC ? workDirC : "");
+    std::string stdinPath(stdinC ? stdinC : "");
+    std::string stdoutPath(stdoutC ? stdoutC : "");
+
+    if (execC) env->ReleaseStringUTFChars(jExecutable, execC);
+    if (workDirC) env->ReleaseStringUTFChars(jWorkingDir, workDirC);
+    if (stdinC) env->ReleaseStringUTFChars(jStdinFilePath, stdinC);
+    if (stdoutC) env->ReleaseStringUTFChars(jStdoutFilePath, stdoutC);
+
+    std::vector<std::string> args = toStringVector(env, jArgs);
+    std::vector<std::string> envVars = toStringVector(env, jEnvVars);
+
+    if (access(executable.c_str(), X_OK) != 0) {
+        int err = errno;
+        std::string msg = std::string("Executable not found or not executable: ") + std::strerror(err);
+        jstring empty = env->NewStringUTF("");
+        jstring errStr = env->NewStringUTF(msg.c_str());
+        return env->NewObject(resultCls, ctor, -err, empty, errStr);
+    }
+
+    int stdoutPipe[2];
+    int stderrPipe[2];
+    if (pipe(stdoutPipe) != 0 || pipe(stderrPipe) != 0) {
+        jstring empty = env->NewStringUTF("");
+        jstring errStr = env->NewStringUTF("Failed to create pipes");
+        return env->NewObject(resultCls, ctor, -errno, empty, errStr);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        int err = errno;
+        close(stdoutPipe[0]); close(stdoutPipe[1]);
+        close(stderrPipe[0]); close(stderrPipe[1]);
+        jstring empty = env->NewStringUTF("");
+        jstring errStr = env->NewStringUTF(std::strerror(err));
+        return env->NewObject(resultCls, ctor, -err, empty, errStr);
+    }
+
+    if (pid == 0) {
+        close(stdoutPipe[0]);
+        close(stderrPipe[0]);
+
+        if (!workingDir.empty()) {
+            chdir(workingDir.c_str());
+        }
+
+        int inFd = !stdinPath.empty() ? open(stdinPath.c_str(), O_RDONLY) : open("/dev/null", O_RDONLY);
+        if (inFd >= 0) {
+            dup2(inFd, STDIN_FILENO);
+            if (inFd > STDERR_FILENO) close(inFd);
+        }
+
+        if (!stdoutPath.empty()) {
+            int outFileFd = open(stdoutPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (outFileFd >= 0) {
+                dup2(outFileFd, STDOUT_FILENO);
+                if (outFileFd > STDERR_FILENO) close(outFileFd);
+            }
+            close(stdoutPipe[1]);
+        } else {
+            dup2(stdoutPipe[1], STDOUT_FILENO);
+            close(stdoutPipe[1]);
+        }
+
+        dup2(stderrPipe[1], STDERR_FILENO);
+        close(stderrPipe[1]);
+
+        std::vector<char*> argvPtrs;
+        argvPtrs.push_back(const_cast<char*>(executable.c_str()));
+        for (auto& a : args) {
+            argvPtrs.push_back(const_cast<char*>(a.c_str()));
+        }
+        argvPtrs.push_back(nullptr);
+
+        if (!envVars.empty()) {
+            std::vector<char*> envPtrs;
+            envPtrs.reserve(envVars.size() + 1);
+            for (auto& e : envVars) {
+                envPtrs.push_back(const_cast<char*>(e.c_str()));
+            }
+            envPtrs.push_back(nullptr);
+            execve(executable.c_str(), argvPtrs.data(), envPtrs.data());
+        } else {
+            execv(executable.c_str(), argvPtrs.data());
+        }
+        _exit(127);
+    }
+
+    close(stdoutPipe[1]);
+    close(stderrPipe[1]);
+
+    std::string outStr = stdoutPath.empty() ? readFdToString(stdoutPipe[0]) : "";
+    std::string errStr = readFdToString(stderrPipe[0]);
+    close(stdoutPipe[0]);
+    close(stderrPipe[0]);
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    int exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+
+    jstring jOut = env->NewStringUTF(outStr.c_str());
+    jstring jErr = env->NewStringUTF(errStr.c_str());
+    return env->NewObject(resultCls, ctor, exitCode, jOut, jErr);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_alpha10_webserver_infrastructure_nativebridge_NativeProcessSupervisor_nativeChmod(
     JNIEnv* env,

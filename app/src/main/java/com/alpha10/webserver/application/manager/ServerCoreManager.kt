@@ -11,6 +11,9 @@ import com.alpha10.webserver.application.installer.RuntimePackageInstaller
 import com.alpha10.webserver.domain.model.ApacheConfigSettings
 import com.alpha10.webserver.domain.model.AppLanguage
 import com.alpha10.webserver.domain.model.AppThemeMode
+import com.alpha10.webserver.domain.model.DatabasePrivilege
+import com.alpha10.webserver.domain.model.DatabaseSchemaInfo
+import com.alpha10.webserver.domain.model.DatabaseUserInfo
 import com.alpha10.webserver.domain.model.DeviceMetrics
 import com.alpha10.webserver.domain.model.DiagnosticCheckResult
 import com.alpha10.webserver.domain.model.EngineState
@@ -18,9 +21,13 @@ import com.alpha10.webserver.domain.model.EngineStatus
 import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalFileEntry
 import com.alpha10.webserver.domain.model.LocalWebsite
+import com.alpha10.webserver.domain.model.MariaDbSettings
 import com.alpha10.webserver.domain.model.PhpIniSettings
+import com.alpha10.webserver.domain.model.SqlExecutionResult
 import com.alpha10.webserver.infrastructure.engine.ApacheConfigGenerator
 import com.alpha10.webserver.infrastructure.engine.ApacheEngine
+import com.alpha10.webserver.infrastructure.engine.MariaDbEngine
+import com.alpha10.webserver.infrastructure.engine.MariaDbInputValidator
 import com.alpha10.webserver.infrastructure.engine.NginxConfigGenerator
 import com.alpha10.webserver.infrastructure.engine.NginxEngine
 import com.alpha10.webserver.infrastructure.engine.PhpCliEngine
@@ -46,6 +53,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class ServerCoreManager(
@@ -56,6 +65,7 @@ class ServerCoreManager(
     private val apacheEngine: ApacheEngine,
     private val phpCliEngine: PhpCliEngine,
     private val phpFpmEngine: PhpFpmEngine,
+    private val mariaDbEngine: MariaDbEngine,
     private val packageInstaller: RuntimePackageInstaller,
     private val websiteRegistry: WebsiteRegistryRepository
 ) {
@@ -81,6 +91,18 @@ class ServerCoreManager(
 
     private val _apacheSslReady = MutableStateFlow(false)
     val apacheSslReady: StateFlow<Boolean> = _apacheSslReady.asStateFlow()
+
+    private val _mariadbSettings = MutableStateFlow(MariaDbSettings())
+    val mariadbSettings: StateFlow<MariaDbSettings> = _mariadbSettings.asStateFlow()
+
+    private val _mariadbDatabases = MutableStateFlow<List<DatabaseSchemaInfo>>(emptyList())
+    val mariadbDatabases: StateFlow<List<DatabaseSchemaInfo>> = _mariadbDatabases.asStateFlow()
+
+    private val _mariadbUsers = MutableStateFlow<List<DatabaseUserInfo>>(emptyList())
+    val mariadbUsers: StateFlow<List<DatabaseUserInfo>> = _mariadbUsers.asStateFlow()
+
+    private val _mariadbBackups = MutableStateFlow<List<File>>(emptyList())
+    val mariadbBackups: StateFlow<List<File>> = _mariadbBackups.asStateFlow()
 
     private val _phpExtensions = MutableStateFlow<List<String>>(emptyList())
     val phpExtensions: StateFlow<List<String>> = _phpExtensions.asStateFlow()
@@ -117,6 +139,7 @@ class ServerCoreManager(
         val loadedSettings = websiteRegistry.loadSettings()
         val loadedPhpIni = websiteRegistry.loadPhpIniSettings()
         val loadedApacheSettings = websiteRegistry.loadApacheSettings()
+        val loadedMariaDbSettings = websiteRegistry.loadMariaDbSettings()
         val records = websiteRegistry.loadWebsiteRecords()
         val activeRecord = records.firstOrNull { it.folderName == loadedSettings.activeSiteFolder }
 
@@ -124,12 +147,14 @@ class ServerCoreManager(
         _activeWebEngine.value = loadedSettings.activeWebEngine
         _phpIniSettings.value = loadedPhpIni
         _apacheSettings.value = loadedApacheSettings
+        _mariadbSettings.value = loadedMariaDbSettings
         _nginxPort.value = loadedSettings.nginxPort
         _allowLanAccess.value = loadedSettings.allowLan
         _activeWebsiteFolder.value = loadedSettings.activeSiteFolder
 
         phpCliEngine.updateIniSettings(loadedPhpIni)
         phpFpmEngine.updateIniSettings(loadedPhpIni)
+        mariaDbEngine.configureSettings(loadedMariaDbSettings)
 
         nginxEngine.configureEndpoint(loadedSettings.nginxPort, loadedSettings.allowLan)
         nginxEngine.configurePhpIntegration(
@@ -149,6 +174,7 @@ class ServerCoreManager(
         apacheEngine.install()
         phpCliEngine.install()
         phpFpmEngine.install()
+        mariaDbEngine.install()
 
         _phpExtensions.value = phpCliEngine.getLoadedExtensions()
         _apacheModules.value = apacheEngine.getLoadedModulesSnapshot()
@@ -161,28 +187,33 @@ class ServerCoreManager(
         val apacheStatus = apacheEngine.getStatus()
         val phpCliStatus = phpCliEngine.getStatus()
         val phpFpmStatus = phpFpmEngine.getStatus()
-        val plannedEngines = listOf(
-            EngineType.MARIADB,
-            EngineType.MYSQL
-        ).associateWith { type ->
-            EngineStatus(
-                type = type,
-                state = EngineState.NOT_INSTALLED,
-                port = type.defaultPort,
-                isSupportedInCurrentBuild = false,
-                errorMessage = null
-            )
-        }
+        val mariadbStatus = mariaDbEngine.getStatus()
+        val mysqlPlanned = EngineStatus(
+            type = EngineType.MYSQL,
+            state = EngineState.NOT_INSTALLED,
+            port = EngineType.MYSQL.defaultPort,
+            isSupportedInCurrentBuild = false,
+            errorMessage = null
+        )
 
-        _engineStatuses.value = plannedEngines + mapOf(
+        _engineStatuses.value = mapOf(
             EngineType.NGINX to nginxStatus,
             EngineType.APACHE to apacheStatus,
             EngineType.PHP_CLI to phpCliStatus,
-            EngineType.PHP_FPM to phpFpmStatus
+            EngineType.PHP_FPM to phpFpmStatus,
+            EngineType.MARIADB to mariadbStatus,
+            EngineType.MYSQL to mysqlPlanned
         )
         _phpExtensions.value = phpCliEngine.getLoadedExtensions()
         _apacheModules.value = apacheEngine.getLoadedModulesSnapshot()
         _apacheSslReady.value = apacheEngine.hasSslCertificate()
+        _mariadbBackups.value = mariaDbEngine.listBackupFiles()
+        if (mariadbStatus.state == EngineState.RUNNING) {
+            refreshMariaDbMetadataInternal()
+        } else {
+            _mariadbDatabases.value = emptyList()
+            _mariadbUsers.value = emptyList()
+        }
         _lanAddresses.value = PortChecker.getLocalLanIpv4Addresses()
         refreshWebsitesAndMetrics()
     }
@@ -542,6 +573,7 @@ class ServerCoreManager(
             when {
                 file.name == "nginx.conf" -> nginxEngine.validate()
                 file.name == "httpd.conf" || file.parentFile?.name == "vhosts" -> apacheEngine.validate()
+                file.name == "my.cnf" -> mariaDbEngine.validate()
             }
         }
         res
@@ -550,6 +582,8 @@ class ServerCoreManager(
     fun getNginxConfFile(): File = File(storageManager.nginxConfigDir, "nginx.conf")
 
     fun getApacheConfFile(): File = apacheEngine.confFile
+
+    fun getMariaDbConfFile(): File = mariaDbEngine.myCnfFile
 
     fun getWebsiteVhostFile(folderName: String): File = apacheEngine.getVhostFile(folderName)
 
@@ -569,6 +603,10 @@ class ServerCoreManager(
         val file = File(storageManager.getLogDir("php"), logName)
         if (!file.exists()) return@withContext ""
         runCatching { file.readLines().takeLast(120).joinToString("\n") }.getOrDefault("")
+    }
+
+    suspend fun readMariaDbErrorLog(): String = withContext(Dispatchers.IO) {
+        mariaDbEngine.readErrorLogTail(140)
     }
 
     suspend fun selectWebServerEngine(target: EngineType): Result<Unit> {
@@ -745,17 +783,222 @@ class ServerCoreManager(
         return res
     }
 
+    suspend fun startMariaDb(): Result<Unit> {
+        val res = mariaDbEngine.start()
+        refreshStatuses()
+        if (res.isSuccess) {
+            startForegroundService()
+        }
+        return res
+    }
+
+    suspend fun stopMariaDb(): Result<Unit> {
+        val res = mariaDbEngine.stop()
+        refreshStatuses()
+        stopForegroundServiceIfIdle()
+        return res
+    }
+
+    suspend fun restartMariaDb(): Result<Unit> {
+        val res = mariaDbEngine.restart()
+        refreshStatuses()
+        if (res.isSuccess) {
+            startForegroundService()
+        }
+        return res
+    }
+
+    suspend fun validateMariaDbConfig(): Result<Unit> {
+        val res = mariaDbEngine.validate()
+        if (res.isSuccess) {
+            logger.info("mariadb", "MariaDB configuration validation (--validate-config) passed")
+        } else {
+            logger.error("mariadb", "MariaDB config validation failed: ${res.exceptionOrNull()?.message}")
+        }
+        return res
+    }
+
+    suspend fun verifyMariaDbRuntime(): Result<Unit> {
+        val res = mariaDbEngine.install()
+        refreshStatuses()
+        return res
+    }
+
+    suspend fun updateMariaDbSettings(settings: MariaDbSettings): Result<Unit> = withContext(Dispatchers.IO) {
+        val sanitized = settings.copy(
+            port = settings.port.coerceIn(1024, 65535),
+            innodbBufferPoolSizeMb = settings.innodbBufferPoolSizeMb.coerceIn(16, 512),
+            maxConnections = settings.maxConnections.coerceIn(10, 200)
+        )
+        val configRes = mariaDbEngine.configureSettings(sanitized)
+        if (configRes.isFailure) return@withContext configRes
+
+        websiteRegistry.saveMariaDbSettings(sanitized)
+        _mariadbSettings.value = sanitized
+
+        val status = mariaDbEngine.getStatus()
+        val finalRes = when {
+            status.state == EngineState.RUNNING -> mariaDbEngine.restart()
+            status.isSupportedInCurrentBuild -> mariaDbEngine.validate()
+            else -> Result.success(Unit)
+        }
+        if (finalRes.isSuccess) {
+            logger.info("mariadb", "Saved my.cnf (${sanitized.bindAddress}:${sanitized.port}, buffer=${sanitized.innodbBufferPoolSizeMb}M)")
+        }
+        refreshStatuses()
+        finalRes
+    }
+
+    suspend fun changeMariaDbRootPassword(newPassword: String): Result<Unit> {
+        val res = mariaDbEngine.changeRootPassword(newPassword)
+        if (res.isSuccess) {
+            val updated = _mariadbSettings.value.copy(hasRootPassword = newPassword.isNotEmpty())
+            websiteRegistry.saveMariaDbSettings(updated)
+            _mariadbSettings.value = updated
+        }
+        refreshStatuses()
+        return res
+    }
+
+    suspend fun refreshMariaDbMetadata(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            refreshMariaDbMetadataInternal()
+        }
+    }
+
+    suspend fun createMariaDbDatabase(name: String, charset: String, collation: String): Result<Unit> {
+        val res = mariaDbEngine.createDatabase(name, charset, collation)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun dropMariaDbDatabase(name: String): Result<Unit> {
+        val res = mariaDbEngine.dropDatabase(name)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun listMariaDbTables(databaseName: String): Result<List<String>> =
+        mariaDbEngine.listTables(databaseName)
+
+    suspend fun createMariaDbUser(username: String, host: String, password: String): Result<Unit> {
+        val res = mariaDbEngine.createUser(username, host, password)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun dropMariaDbUser(username: String, host: String): Result<Unit> {
+        val res = mariaDbEngine.dropUser(username, host)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun grantMariaDbPrivileges(
+        username: String,
+        host: String,
+        databaseName: String,
+        privilege: DatabasePrivilege
+    ): Result<Unit> {
+        val res = mariaDbEngine.grantPrivileges(username, host, databaseName, privilege)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun revokeMariaDbPrivileges(username: String, host: String, databaseName: String): Result<Unit> {
+        val res = mariaDbEngine.revokeAllPrivileges(username, host, databaseName)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun executeMariaDbSql(sql: String, databaseName: String?): Result<SqlExecutionResult> {
+        val res = mariaDbEngine.executeSql(sql, databaseName)
+        if (res.isSuccess) {
+            withContext(Dispatchers.IO) { refreshMariaDbMetadataInternal() }
+        }
+        return res
+    }
+
+    suspend fun createLocalMariaDbBackup(databaseName: String?): Result<File> = withContext(Dispatchers.IO) {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val base = databaseName?.takeIf { it.isNotBlank() }?.let { MariaDbInputValidator.validateDatabaseName(it) } ?: "all_databases"
+        val destFile = File(storageManager.mariadbBackupsDir, "${base}_$stamp.sql")
+        val res = mariaDbEngine.exportDatabaseSql(databaseName, destFile)
+        _mariadbBackups.value = mariaDbEngine.listBackupFiles()
+        refreshWebsitesAndMetrics()
+        res
+    }
+
+    suspend fun restoreLocalMariaDbBackup(backupFile: File, databaseName: String?): Result<Unit> {
+        val res = mariaDbEngine.importSqlFile(backupFile, databaseName)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun deleteLocalMariaDbBackup(backupFile: File): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val canonicalTarget = backupFile.canonicalPath
+            val backupsRoot = storageManager.mariadbBackupsDir.canonicalPath
+            require(canonicalTarget.startsWith("$backupsRoot${File.separator}")) {
+                "Backup path outside MariaDB backup sandbox blocked"
+            }
+            if (backupFile.exists() && !backupFile.delete()) {
+                error("Unable to delete ${backupFile.name}")
+            }
+            _mariadbBackups.value = mariaDbEngine.listBackupFiles()
+            refreshWebsitesAndMetrics()
+        }
+    }
+
+    suspend fun exportMariaDbDumpToStream(databaseName: String?, outputStream: OutputStream): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val tempFile = File.createTempFile("a10_export_", ".sql", storageManager.mariadbTempDir)
+                try {
+                    mariaDbEngine.exportDatabaseSql(databaseName, tempFile).getOrThrow()
+                    var bytesWritten = 0L
+                    tempFile.inputStream().use { input ->
+                        bytesWritten = input.copyTo(outputStream)
+                    }
+                    bytesWritten.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                } finally {
+                    tempFile.delete()
+                }
+            }
+        }
+
+    suspend fun importMariaDbSqlFromStream(inputStream: InputStream, databaseName: String?): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val tempFile = File.createTempFile("a10_import_", ".sql", storageManager.mariadbTempDir)
+                try {
+                    tempFile.outputStream().use { out ->
+                        inputStream.copyTo(out)
+                    }
+                    mariaDbEngine.importSqlFile(tempFile, databaseName).getOrThrow()
+                } finally {
+                    tempFile.delete()
+                }
+                refreshStatuses()
+            }
+        }
+
     suspend fun startAllServices(): Result<Unit> {
         val fpmStatus = phpFpmEngine.getStatus()
         val fpmRes = if (fpmStatus.isSupportedInCurrentBuild) phpFpmEngine.start() else Result.success(Unit)
+        val dbStatus = mariaDbEngine.getStatus()
+        val dbRes = if (dbStatus.isSupportedInCurrentBuild) mariaDbEngine.start() else Result.success(Unit)
         val webRes = startActiveWebServer()
         refreshStatuses()
-        if (webRes.isSuccess || (fpmStatus.isSupportedInCurrentBuild && fpmRes.isSuccess)) {
+        if (webRes.isSuccess ||
+            (fpmStatus.isSupportedInCurrentBuild && fpmRes.isSuccess) ||
+            (dbStatus.isSupportedInCurrentBuild && dbRes.isSuccess)
+        ) {
             startForegroundService()
         }
         return when {
             webRes.isFailure -> webRes
             fpmRes.isFailure -> fpmRes
+            dbRes.isFailure -> dbRes
             else -> Result.success(Unit)
         }
     }
@@ -764,12 +1007,14 @@ class ServerCoreManager(
         val nginxRes = nginxEngine.stop()
         val apacheRes = apacheEngine.stop()
         val fpmRes = phpFpmEngine.stop()
+        val dbRes = mariaDbEngine.stop()
         refreshStatuses()
         stopForegroundServiceIfIdle()
         return when {
             nginxRes.isFailure -> nginxRes
             apacheRes.isFailure -> apacheRes
             fpmRes.isFailure -> fpmRes
+            dbRes.isFailure -> dbRes
             else -> Result.success(Unit)
         }
     }
@@ -1005,6 +1250,9 @@ class ServerCoreManager(
             storageManager.phpTempDir.walkTopDown()
                 .filter { it.isFile && it.name != "php-fpm.pid" && it.name != "php-fpm.sock" }
                 .forEach { it.delete() }
+            storageManager.mariadbTempDir.walkTopDown()
+                .filter { it.isFile && it.name != "mysqld.pid" && it.name != "mysqld.sock" }
+                .forEach { it.delete() }
             storageManager.phpOpcacheDir.walkTopDown()
                 .filter { it.isFile }
                 .forEach { it.delete() }
@@ -1128,6 +1376,23 @@ class ServerCoreManager(
             )
         )
 
+        // 8. MariaDB 10.11 Runtime & Bootstrap Test
+        val mariaBin = storageManager.getNativeLibraryFile("liba10_mariadbd.so")
+        val mariaClientBin = storageManager.getNativeLibraryFile("liba10_mariadb.so")
+        val mariaDumpBin = storageManager.getNativeLibraryFile("liba10_mariadb_dump.so")
+        val mariaConfOk = mariaDbEngine.validate().isSuccess
+        val errmsgOk = File(storageManager.mariadbShareDir, "english/errmsg.sys").exists()
+        val mariaAllOk = mariaBin.exists() && mariaBin.canExecute() &&
+            mariaClientBin.exists() && mariaDumpBin.exists() && errmsgOk && mariaConfOk
+        results.add(
+            DiagnosticCheckResult(
+                name = "MariaDB 10.11 Server & Client Runtime",
+                passed = mariaAllOk,
+                detail = "mariadbd=${mariaBin.exists()}, client=${mariaClientBin.exists()}, dump=${mariaDumpBin.exists()}, errmsg=$errmsgOk, configValid=$mariaConfOk",
+                suggestion = if (mariaAllOk) null else "Build/stage liba10_mariadb*.so + share assets via CI or Settings -> Verify MariaDB."
+            )
+        )
+
         _diagnostics.value = results
         logger.info("app", "Executed diagnostic suite (${results.count { it.passed }}/${results.size} checks passed)")
         results
@@ -1143,8 +1408,15 @@ class ServerCoreManager(
         nginxEngine.stop()
         apacheEngine.stop()
         phpFpmEngine.stop()
+        mariaDbEngine.stop()
         refreshStatuses()
         context.stopService(Intent(context, A10ServerForegroundService::class.java))
+    }
+
+    private suspend fun refreshMariaDbMetadataInternal() {
+        mariaDbEngine.listDatabases().onSuccess { _mariadbDatabases.value = it }
+        mariaDbEngine.listUsers().onSuccess { _mariadbUsers.value = it }
+        _mariadbBackups.value = mariaDbEngine.listBackupFiles()
     }
 
     private fun syncApacheVirtualHosts(records: List<PersistedWebsiteRecord>) {

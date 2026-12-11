@@ -5,6 +5,7 @@ import android.content.Context
 import com.alpha10.webserver.application.installer.RuntimePackageInstaller
 import com.alpha10.webserver.application.manager.ServerCoreManager
 import com.alpha10.webserver.infrastructure.engine.ApacheEngine
+import com.alpha10.webserver.infrastructure.engine.MariaDbEngine
 import com.alpha10.webserver.infrastructure.engine.NginxEngine
 import com.alpha10.webserver.infrastructure.engine.PhpCliEngine
 import com.alpha10.webserver.infrastructure.engine.PhpFpmEngine
@@ -19,6 +20,7 @@ class A10AppContainer(context: Context) {
     val apacheEngine = ApacheEngine(storageManager, logger)
     val phpCliEngine = PhpCliEngine(storageManager, logger)
     val phpFpmEngine = PhpFpmEngine(storageManager, logger)
+    val mariaDbEngine = MariaDbEngine(context, storageManager, logger)
     val packageInstaller = RuntimePackageInstaller(storageManager, logger)
     val websiteRegistry = WebsiteRegistryRepository(storageManager)
     val serverCoreManager = ServerCoreManager(
@@ -29,6 +31,7 @@ class A10AppContainer(context: Context) {
         apacheEngine = apacheEngine,
         phpCliEngine = phpCliEngine,
         phpFpmEngine = phpFpmEngine,
+        mariaDbEngine = mariaDbEngine,
         packageInstaller = packageInstaller,
         websiteRegistry = websiteRegistry
     )

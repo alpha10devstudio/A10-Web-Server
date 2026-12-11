@@ -44,6 +44,15 @@ object NativeProcessSupervisor {
         workingDir: String
     ): NativeExecResult
 
+    external fun nativeExecWithIo(
+        executablePath: String,
+        args: Array<String>,
+        envVars: Array<String>,
+        workingDir: String,
+        stdinFilePath: String?,
+        stdoutFilePath: String?
+    ): NativeExecResult
+
     external fun nativeChmod(path: String, mode: Int): Int
 
     external fun nativeIsPortAvailable(host: String, port: Int): Boolean

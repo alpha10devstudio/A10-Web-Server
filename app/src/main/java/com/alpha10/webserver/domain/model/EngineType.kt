@@ -34,7 +34,7 @@ enum class EngineType(
         displayName = "MariaDB",
         defaultPort = 3306,
         category = EngineCategory.DATABASE,
-        phaseNote = "Scheduled for Phase 04 (v0.4.0)"
+        phaseNote = "Phase 04 Primary Database Engine"
     ),
     MYSQL(
         displayName = "MySQL (Experimental)",

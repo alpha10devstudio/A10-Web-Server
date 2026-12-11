@@ -106,8 +106,10 @@ fun ConsoleScreen(
     appDataDir: String,
     onValidateNginx: () -> Unit,
     onValidateApache: () -> Unit,
+    onValidateMariaDb: () -> Unit,
     onVerifyNginx: () -> Unit,
     onVerifyApache: () -> Unit,
+    onVerifyMariaDb: () -> Unit,
     onRunPhpCli: suspend (String) -> Result<String>,
     onRunDiagnostics: () -> Unit,
     onRefreshStatuses: () -> Unit,
@@ -124,7 +126,7 @@ fun ConsoleScreen(
     var errorSearchQuery by remember { mutableStateOf("") }
     var commandInput by remember { mutableStateOf("") }
     val appShellHistory = remember {
-        mutableStateListOf("help", "status", "nginx -t", "httpd -t", "httpd -M", "sites")
+        mutableStateListOf("help", "status", "nginx -t", "httpd -t", "mariadb --validate", "sites")
     }
     val phpCliHistory = remember {
         mutableStateListOf("-v", "-m", "--ini", "-r \"echo phpversion();\"")
@@ -193,15 +195,16 @@ fun ConsoleScreen(
         when (cmd.lowercase(Locale.US)) {
             "help" -> {
                 terminalLines.add("Local inspection commands:")
-                terminalLines.add("  status    - Live Nginx, Apache, PHP CLI & PHP-FPM summary")
-                terminalLines.add("  nginx -t  - Validate nginx.conf syntax")
-                terminalLines.add("  httpd -t  - Validate Apache httpd.conf syntax")
-                terminalLines.add("  httpd -M  - List compiled Apache modules")
-                terminalLines.add("  verify    - Verify native Nginx & Apache libraries")
-                terminalLines.add("  sites     - List registered local websites")
-                terminalLines.add("  paths     - Print nativeLibDir & appDataDir")
-                terminalLines.add("  diag      - Execute full diagnostics suite")
-                terminalLines.add("  clear     - Clear terminal buffer")
+                terminalLines.add("  status             - Live Nginx, Apache, PHP & MariaDB summary")
+                terminalLines.add("  nginx -t           - Validate nginx.conf syntax")
+                terminalLines.add("  httpd -t           - Validate Apache httpd.conf syntax")
+                terminalLines.add("  httpd -M           - List compiled Apache modules")
+                terminalLines.add("  mariadb --validate - Validate MariaDB my.cnf syntax")
+                terminalLines.add("  verify             - Verify Nginx, Apache & MariaDB binaries")
+                terminalLines.add("  sites              - List registered local websites")
+                terminalLines.add("  paths              - Print nativeLibDir & appDataDir")
+                terminalLines.add("  diag               - Execute full diagnostics suite")
+                terminalLines.add("  clear              - Clear terminal buffer")
             }
             "clear" -> terminalLines.clear()
             "status" -> {
@@ -209,12 +212,14 @@ fun ConsoleScreen(
                 val apache = statuses[EngineType.APACHE]
                 val phpCli = statuses[EngineType.PHP_CLI]
                 val phpFpm = statuses[EngineType.PHP_FPM]
+                val maria = statuses[EngineType.MARIADB]
                 terminalLines.add("Active Engine: ${activeWebEngine.displayName} (Mutual Exclusion)")
                 terminalLines.add("Nginx:   ${nginx?.state ?: EngineState.NOT_INSTALLED} (PID=${nginx?.pid ?: "-"}, port=$nginxPort, lan=$allowLan)")
                 terminalLines.add("Apache:  ${apache?.state ?: EngineState.NOT_INSTALLED} (v${apache?.version ?: "-"}, PID=${apache?.pid ?: "-"}, port=$nginxPort)")
                 terminalLines.add("PHP CLI: ${phpCli?.state ?: EngineState.NOT_INSTALLED} (v${phpCli?.version ?: "not verified"})")
                 terminalLines.add("PHP-FPM: ${phpFpm?.state ?: EngineState.NOT_INSTALLED} (PID=${phpFpm?.pid ?: "-"}, ${phpFpm?.bindAddress ?: "unix"})")
-                terminalLines.add("JNI Core: ${if (isNativeCoreLoaded) "loaded" else "not loaded"} | DB: Phase 04–05")
+                terminalLines.add("MariaDB: ${maria?.state ?: EngineState.NOT_INSTALLED} (v${maria?.version ?: "-"}, PID=${maria?.pid ?: "-"}, ${maria?.bindAddress ?: "127.0.0.1"}:${maria?.port ?: 3306})")
+                terminalLines.add("JNI Core: ${if (isNativeCoreLoaded) "loaded" else "not loaded"} | MySQL: Phase 05")
             }
             "nginx -t" -> {
                 terminalLines.add("Running native nginx -t validation (check Live Logs)...")
@@ -223,6 +228,10 @@ fun ConsoleScreen(
             "httpd -t" -> {
                 terminalLines.add("Running native httpd -t validation (check Live Logs)...")
                 onValidateApache()
+            }
+            "mariadb --validate", "mariadbd --validate-config" -> {
+                terminalLines.add("Running native mariadbd --validate-config (check Live Logs)...")
+                onValidateMariaDb()
             }
             "httpd -M" -> {
                 if (apacheModules.isEmpty()) {
@@ -234,9 +243,10 @@ fun ConsoleScreen(
                 }
             }
             "verify" -> {
-                terminalLines.add("Verifying native Nginx & Apache runtime libraries...")
+                terminalLines.add("Verifying native Nginx, Apache & MariaDB runtime libraries...")
                 onVerifyNginx()
                 onVerifyApache()
+                onVerifyMariaDb()
             }
             "diag" -> {
                 terminalLines.add("Running diagnostics suite...")
@@ -377,7 +387,7 @@ fun ConsoleScreen(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf("all", "nginx", "apache", "php", "installer", "app").forEach { src ->
+                                listOf("all", "nginx", "apache", "php", "mariadb", "installer", "app").forEach { src ->
                                     FilterChip(
                                         selected = sourceFilter == src,
                                         onClick = { sourceFilter = src },
@@ -615,7 +625,7 @@ fun ConsoleScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "App Shell & PHP 8.3 CLI active. MariaDB Client and MySQL Client console modes unlock in Phases 04–05.",
+                                text = "App Shell & PHP 8.3 CLI active. For MariaDB SQL queries, dumps, and users, open Database -> SQL Runner.",
                                 fontSize = 11.sp,
                                 color = A10TextSecondary
                             )

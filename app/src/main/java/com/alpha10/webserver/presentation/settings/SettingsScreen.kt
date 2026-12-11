@@ -65,6 +65,7 @@ import com.alpha10.webserver.domain.model.DeviceMetrics
 import com.alpha10.webserver.domain.model.EngineState
 import com.alpha10.webserver.domain.model.EngineStatus
 import com.alpha10.webserver.domain.model.EngineType
+import com.alpha10.webserver.domain.model.MariaDbSettings
 import com.alpha10.webserver.domain.model.PhpIniSettings
 import com.alpha10.webserver.infrastructure.storage.AppUserSettings
 import com.alpha10.webserver.presentation.components.A10FeedbackBanner
@@ -85,6 +86,8 @@ fun SettingsScreen(
     apacheStatus: EngineStatus?,
     apacheSettings: ApacheConfigSettings,
     apacheSslReady: Boolean,
+    mariadbStatus: EngineStatus?,
+    mariadbSettings: MariaDbSettings,
     phpIniSettings: PhpIniSettings,
     phpCliState: EngineState,
     phpFpmState: EngineState,
@@ -99,12 +102,14 @@ fun SettingsScreen(
     onApplyNetworkConfig: (Int, Boolean) -> Unit,
     onSaveApacheSettings: (ApacheConfigSettings) -> Unit,
     onGenerateApacheSslCert: () -> Unit,
+    onSaveMariaDbSettings: (MariaDbSettings) -> Unit,
     onSavePhpIniSettings: (PhpIniSettings) -> Unit,
     onUpdateAppearance: (AppThemeMode, AppLanguage) -> Unit,
     onUpdateSecurityAndLogging: (Boolean, Boolean) -> Unit,
     onVerifyNginx: () -> Unit,
     onVerifyApache: () -> Unit,
     onVerifyPhp: () -> Unit,
+    onVerifyMariaDb: () -> Unit,
     onImportOfflinePackage: () -> Unit,
     onExportBackupZip: () -> Unit,
     onClearTempCache: () -> Unit,
@@ -136,6 +141,11 @@ fun SettingsScreen(
     var apacheDeflateToggle by remember(apacheSettings) { mutableStateOf(apacheSettings.enableDeflate) }
     var apacheStatusToggle by remember(apacheSettings) { mutableStateOf(apacheSettings.enableStatus) }
     var apacheMaxWorkersInput by remember(apacheSettings) { mutableStateOf(apacheSettings.maxRequestWorkers.toString()) }
+
+    var mariadbPortInput by remember(mariadbSettings) { mutableStateOf(mariadbSettings.port.toString()) }
+    var mariadbAllowLanToggle by remember(mariadbSettings) { mutableStateOf(mariadbSettings.allowLan) }
+    var mariadbBufferPoolInput by remember(mariadbSettings) { mutableStateOf(mariadbSettings.innodbBufferPoolSizeMb.toString()) }
+    var mariadbMaxConnInput by remember(mariadbSettings) { mutableStateOf(mariadbSettings.maxConnections.toString()) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -250,7 +260,7 @@ fun SettingsScreen(
                 onToggle = { expandedSection = if (expandedSection == "defaults") "" else "defaults" }
             ) {
                 Text(
-                    text = "Active Web Server: ${activeWebEngine.displayName} (Mutual Exclusion Mode)\nPrimary Engine: Nginx 1.26.2 (Phase 01)\nPHP Runtime: PHP 8.3 CLI + PHP-FPM FastCGI (Phase 02)\nSecondary Engine: Apache HTTP Server 2.4.62 (Phase 03, HTTPS :${apacheSettings.httpsPort})\nMariaDB Default Port: 3306 (Phase 04)\nMySQL Port: 3307 (Phase 05)\nForeground Service Notification: Enabled when active",
+                    text = "Active Web Server: ${activeWebEngine.displayName} (Mutual Exclusion Mode)\nPrimary Engine: Nginx 1.26.2 (Phase 01)\nPHP Runtime: PHP 8.3 CLI + PHP-FPM FastCGI (Phase 02)\nSecondary Engine: Apache HTTP Server 2.4.62 (Phase 03, HTTPS :${apacheSettings.httpsPort})\nPrimary Database: MariaDB 10.11.10 (Phase 04, Port ${mariadbSettings.port}, ${mariadbSettings.bindAddress})\nExperimental DB: MySQL Port 3307 (Phase 05)\nForeground Service Notification: Enabled when active",
                     color = A10TextSecondary,
                     fontSize = 12.sp
                 )
@@ -512,14 +522,89 @@ fun SettingsScreen(
 
         item {
             SettingsExpandableCard(
+                icon = Icons.Outlined.Tune,
+                title = "MariaDB Configuration (my.cnf)",
+                subtitle = "${mariadbSettings.bindAddress}:${mariadbSettings.port} \u2022 InnoDB ${mariadbSettings.innodbBufferPoolSizeMb}MB \u2022 ${mariadbStatus?.state?.label ?: EngineState.NOT_INSTALLED.label}",
+                expanded = expandedSection == "mariadb",
+                onToggle = { expandedSection = if (expandedSection == "mariadb") "" else "mariadb" }
+            ) {
+                Text(
+                    text = "Status: ${mariadbStatus?.state?.label ?: EngineState.NOT_INSTALLED.label} \u2022 Version: ${mariadbStatus?.version ?: "10.11.10"} \u2022 Isolated data/config/logs under database/mariadb/",
+                    fontSize = 12.sp,
+                    color = Color(0xFF93C5FD)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = mariadbPortInput,
+                        onValueChange = { mariadbPortInput = it.filter(Char::isDigit) },
+                        label = { Text("MariaDB Port") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = mariadbBufferPoolInput,
+                        onValueChange = { mariadbBufferPoolInput = it.filter(Char::isDigit) },
+                        label = { Text("InnoDB Pool (MB)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = mariadbMaxConnInput,
+                    onValueChange = { mariadbMaxConnInput = it.filter(Char::isDigit) },
+                    label = { Text("Max Connections (10 - 200)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Allow LAN DB Access (0.0.0.0)", color = A10TextPrimary, fontSize = 13.sp)
+                        Text("Keep disabled (127.0.0.1) unless remote LAN SQL tools are needed", color = A10TextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(checked = mariadbAllowLanToggle, onCheckedChange = { mariadbAllowLanToggle = it })
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        onSaveMariaDbSettings(
+                            mariadbSettings.copy(
+                                port = mariadbPortInput.toIntOrNull() ?: mariadbSettings.port,
+                                allowLan = mariadbAllowLanToggle,
+                                innodbBufferPoolSizeMb = mariadbBufferPoolInput.toIntOrNull() ?: mariadbSettings.innodbBufferPoolSizeMb,
+                                maxConnections = mariadbMaxConnInput.toIntOrNull() ?: mariadbSettings.maxConnections
+                            )
+                        )
+                    },
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save & Apply my.cnf", fontSize = 13.sp)
+                }
+            }
+        }
+
+        item {
+            SettingsExpandableCard(
                 icon = Icons.Outlined.Build,
                 title = "Runtime Management",
-                subtitle = "Nginx, Apache 2.4 & PHP 8.3 (Installed), DB (Phase 04–05)",
+                subtitle = "Nginx, Apache 2.4, PHP 8.3 & MariaDB 10.11 (Installed), MySQL (Phase 05)",
                 expanded = expandedSection == "runtime",
                 onToggle = { expandedSection = if (expandedSection == "runtime") "" else "runtime" }
             ) {
                 Text(
-                    text = "Verify embedded arm64-v8a Nginx, Apache & PHP 8.3 binaries or import offline SHA-256 verified ZIP runtime bundles.",
+                    text = "Verify embedded arm64-v8a Nginx, Apache, PHP 8.3 & MariaDB 10.11 binaries or import offline SHA-256 verified ZIP bundles.",
                     color = A10TextSecondary,
                     fontSize = 13.sp
                 )
@@ -555,15 +640,25 @@ fun SettingsScreen(
                     ) {
                         Text("Verify PHP 8.3", fontSize = 12.sp)
                     }
-                    OutlinedButton(
-                        onClick = onImportOfflinePackage,
+                    Button(
+                        onClick = onVerifyMariaDb,
                         enabled = !uiState.isBusy,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, A10SurfaceBorder),
+                        colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Import ZIP", fontSize = 12.sp)
+                        Text("Verify MariaDB", fontSize = 12.sp)
                     }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onImportOfflinePackage,
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, A10SurfaceBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Import Offline Runtime ZIP", fontSize = 12.sp)
                 }
             }
         }
@@ -752,7 +847,7 @@ fun SettingsScreen(
                 onToggle = { expandedSection = if (expandedSection == "about") "" else "about" }
             ) {
                 Text(
-                    text = "A10 Web Server v${BuildConfig.VERSION_NAME}\nDeveloper: Alpha 10 Dev Studio\nTagline: Your Android. Your Server.\n\nBundled Open-Source Components:\n\u2022 Nginx 1.26.2 (BSD-2-Clause)\n\u2022 Apache HTTP Server 2.4.62 (Apache-2.0)\n\u2022 APR 1.7.5 & APR-util 1.6.3 (Apache-2.0)\n\u2022 PHP 8.3.14 CLI & PHP-FPM (PHP License 3.01)\n\u2022 OpenSSL 3.3.2 (Apache-2.0)\n\u2022 Expat 2.6.4, PCRE2 10.44 & Oniguruma 6.9.9 (MIT/BSD)\n\u2022 libxml2, libiconv, libpng, curl, libzip, zlib",
+                    text = "A10 Web Server v${BuildConfig.VERSION_NAME}\nDeveloper: Alpha 10 Dev Studio\nTagline: Your Android. Your Server.\n\nBundled Open-Source Components:\n\u2022 Nginx 1.26.2 (BSD-2-Clause)\n\u2022 Apache HTTP Server 2.4.62 (Apache-2.0)\n\u2022 APR 1.7.5 & APR-util 1.6.3 (Apache-2.0)\n\u2022 PHP 8.3.14 CLI & PHP-FPM (PHP License 3.01)\n\u2022 MariaDB Server 10.11.10 (GPL-2.0)\n\u2022 OpenSSL 3.3.2 (Apache-2.0)\n\u2022 Expat 2.6.4, PCRE2 10.44 & Oniguruma 6.9.9 (MIT/BSD)\n\u2022 libxml2, libiconv, libpng, curl, libzip, ncurses, zlib",
                     color = A10TextSecondary,
                     fontSize = 12.sp
                 )

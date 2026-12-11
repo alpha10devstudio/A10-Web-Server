@@ -158,9 +158,14 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
     val apacheSettings by viewModel.apacheSettings.collectAsStateWithLifecycle()
     val apacheModules by viewModel.apacheModules.collectAsStateWithLifecycle()
     val apacheSslReady by viewModel.apacheSslReady.collectAsStateWithLifecycle()
+    val mariadbSettings by viewModel.mariadbSettings.collectAsStateWithLifecycle()
+    val mariadbDatabases by viewModel.mariadbDatabases.collectAsStateWithLifecycle()
+    val mariadbUsers by viewModel.mariadbUsers.collectAsStateWithLifecycle()
+    val mariadbBackups by viewModel.mariadbBackups.collectAsStateWithLifecycle()
 
     var pendingSafUriForNewSite by remember { mutableStateOf<Uri?>(null) }
     var pendingRelinkSiteId by remember { mutableStateOf<String?>(null) }
+    var pendingSqlTargetDb by remember { mutableStateOf<String?>(null) }
     var editingFilePath by remember { mutableStateOf<String?>(null) }
     var settingsInitialSection by remember { mutableStateOf("network") }
     var showNotificationsDialog by remember { mutableStateOf(false) }
@@ -184,6 +189,34 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
         if (uri != null) {
             viewModel.exportBackupZip(
                 streamOpener = { dest -> context.contentResolver.openOutputStream(dest) },
+                uri = uri
+            )
+        }
+    }
+
+    val sqlExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/sql")
+    ) { uri ->
+        val targetDb = pendingSqlTargetDb
+        pendingSqlTargetDb = null
+        if (uri != null) {
+            viewModel.exportMariaDbDumpUri(
+                databaseName = targetDb,
+                streamOpener = { dest -> context.contentResolver.openOutputStream(dest) },
+                uri = uri
+            )
+        }
+    }
+
+    val sqlImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val targetDb = pendingSqlTargetDb
+        pendingSqlTargetDb = null
+        if (uri != null) {
+            viewModel.importMariaDbSqlUri(
+                databaseName = targetDb,
+                streamOpener = { src -> context.contentResolver.openInputStream(src) },
                 uri = uri
             )
         }
@@ -361,6 +394,7 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     allowLan = allowLan,
                     lanAddresses = lanAddresses,
                     websiteCount = websites.size,
+                    mariadbDatabasesCount = mariadbDatabases.count { !it.isSystemDatabase },
                     activeWebsiteFolder = activeWebsiteFolder,
                     deviceMetrics = deviceMetrics,
                     onSelectWebEngine = viewModel::selectWebServerEngine,
@@ -510,7 +544,49 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
             }
 
             composable(A10Tab.DATABASE.route) {
-                DatabaseScreen(statuses = statuses)
+                DatabaseScreen(
+                    statuses = statuses,
+                    mariadbSettings = mariadbSettings,
+                    databases = mariadbDatabases,
+                    users = mariadbUsers,
+                    backups = mariadbBackups,
+                    mariaDbConfFile = viewModel.mariaDbConfFile,
+                    confirmDestructive = userSettings.confirmDestructiveActions,
+                    uiState = uiState,
+                    onStartMariaDb = viewModel::startMariaDb,
+                    onStopMariaDb = viewModel::stopMariaDb,
+                    onRestartMariaDb = viewModel::restartMariaDb,
+                    onValidateMariaDb = viewModel::validateMariaDb,
+                    onVerifyMariaDb = viewModel::verifyMariaDb,
+                    onSaveMariaDbSettings = viewModel::updateMariaDbSettings,
+                    onChangeRootPassword = viewModel::changeMariaDbRootPassword,
+                    onOpenMyCnfEditor = { targetFile ->
+                        editingFilePath = targetFile.absolutePath
+                        navController.navigate("file_editor")
+                    },
+                    onCreateDatabase = viewModel::createMariaDbDatabase,
+                    onDropDatabase = viewModel::dropMariaDbDatabase,
+                    onListTables = viewModel::listMariaDbTables,
+                    onCreateUser = viewModel::createMariaDbUser,
+                    onDropUser = viewModel::dropMariaDbUser,
+                    onGrantPrivileges = viewModel::grantMariaDbPrivileges,
+                    onRevokePrivileges = viewModel::revokeMariaDbPrivileges,
+                    onExecuteSql = viewModel::executeMariaDbSql,
+                    onReadErrorLog = viewModel::readMariaDbErrorLog,
+                    onCreateLocalBackup = viewModel::createLocalMariaDbBackup,
+                    onRestoreLocalBackup = viewModel::restoreLocalMariaDbBackup,
+                    onDeleteLocalBackup = viewModel::deleteLocalMariaDbBackup,
+                    onExportSqlDumpSaf = { dbName ->
+                        pendingSqlTargetDb = dbName
+                        val suggested = "${dbName ?: "all_databases"}_backup.sql"
+                        sqlExportLauncher.launch(suggested)
+                    },
+                    onImportSqlSaf = { dbName ->
+                        pendingSqlTargetDb = dbName
+                        sqlImportLauncher.launch(arrayOf("application/sql", "text/plain", "application/octet-stream"))
+                    },
+                    onDismissBanner = viewModel::dismissBanner
+                )
             }
 
             composable(A10Tab.CONSOLE.route) {
@@ -528,8 +604,10 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     appDataDir = viewModel.appDataRootPath,
                     onValidateNginx = viewModel::validateNginx,
                     onValidateApache = viewModel::validateApache,
+                    onValidateMariaDb = viewModel::validateMariaDb,
                     onVerifyNginx = viewModel::installOrVerifyNginx,
                     onVerifyApache = viewModel::verifyApacheRuntime,
+                    onVerifyMariaDb = viewModel::verifyMariaDb,
                     onRunPhpCli = viewModel::runPhpCliCommand,
                     onRunDiagnostics = viewModel::runDiagnostics,
                     onRefreshStatuses = viewModel::refresh,
@@ -542,12 +620,15 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                 val phpCliStatus = statuses[EngineType.PHP_CLI]
                 val phpFpmStatus = statuses[EngineType.PHP_FPM]
                 val apacheStatus = statuses[EngineType.APACHE]
+                val mariadbStatus = statuses[EngineType.MARIADB]
                 SettingsScreen(
                     userSettings = userSettings,
                     activeWebEngine = activeWebEngine,
                     apacheStatus = apacheStatus,
                     apacheSettings = apacheSettings,
                     apacheSslReady = apacheSslReady,
+                    mariadbStatus = mariadbStatus,
+                    mariadbSettings = mariadbSettings,
                     phpIniSettings = phpIniSettings,
                     phpCliState = phpCliStatus?.state ?: EngineState.NOT_INSTALLED,
                     phpFpmState = phpFpmStatus?.state ?: EngineState.NOT_INSTALLED,
@@ -562,12 +643,14 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     onApplyNetworkConfig = viewModel::updateNginxEndpoint,
                     onSaveApacheSettings = viewModel::updateApacheSettings,
                     onGenerateApacheSslCert = viewModel::generateApacheSelfSignedCert,
+                    onSaveMariaDbSettings = viewModel::updateMariaDbSettings,
                     onSavePhpIniSettings = viewModel::updatePhpIniSettings,
                     onUpdateAppearance = viewModel::updateAppearance,
                     onUpdateSecurityAndLogging = viewModel::updateSecurityAndLogging,
                     onVerifyNginx = viewModel::installOrVerifyNginx,
                     onVerifyApache = viewModel::verifyApacheRuntime,
                     onVerifyPhp = viewModel::verifyPhpRuntimes,
+                    onVerifyMariaDb = viewModel::verifyMariaDb,
                     onImportOfflinePackage = openZipPicker,
                     onExportBackupZip = {
                         backupCreateLauncher.launch("a10-webserver-backup.zip")

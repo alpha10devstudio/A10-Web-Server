@@ -8,6 +8,9 @@ import com.alpha10.webserver.application.manager.ServerCoreManager
 import com.alpha10.webserver.domain.model.ApacheConfigSettings
 import com.alpha10.webserver.domain.model.AppLanguage
 import com.alpha10.webserver.domain.model.AppThemeMode
+import com.alpha10.webserver.domain.model.DatabasePrivilege
+import com.alpha10.webserver.domain.model.DatabaseSchemaInfo
+import com.alpha10.webserver.domain.model.DatabaseUserInfo
 import com.alpha10.webserver.domain.model.DeviceMetrics
 import com.alpha10.webserver.domain.model.DiagnosticCheckResult
 import com.alpha10.webserver.domain.model.EngineStatus
@@ -15,7 +18,9 @@ import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalFileEntry
 import com.alpha10.webserver.domain.model.LocalWebsite
 import com.alpha10.webserver.domain.model.LogEntry
+import com.alpha10.webserver.domain.model.MariaDbSettings
 import com.alpha10.webserver.domain.model.PhpIniSettings
+import com.alpha10.webserver.domain.model.SqlExecutionResult
 import com.alpha10.webserver.infrastructure.nativebridge.NativeProcessSupervisor
 import com.alpha10.webserver.infrastructure.storage.AppUserSettings
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +57,10 @@ class DashboardViewModel(
     val apacheSettings: StateFlow<ApacheConfigSettings> = coreManager.apacheSettings
     val apacheModules: StateFlow<List<String>> = coreManager.apacheModules
     val apacheSslReady: StateFlow<Boolean> = coreManager.apacheSslReady
+    val mariadbSettings: StateFlow<MariaDbSettings> = coreManager.mariadbSettings
+    val mariadbDatabases: StateFlow<List<DatabaseSchemaInfo>> = coreManager.mariadbDatabases
+    val mariadbUsers: StateFlow<List<DatabaseUserInfo>> = coreManager.mariadbUsers
+    val mariadbBackups: StateFlow<List<File>> = coreManager.mariadbBackups
 
     private val _uiState = MutableStateFlow(DashboardUiState())
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -70,6 +79,9 @@ class DashboardViewModel(
 
     val apacheConfFile: File
         get() = coreManager.getApacheConfFile()
+
+    val mariaDbConfFile: File
+        get() = coreManager.getMariaDbConfFile()
 
     fun getWebsiteVhostFile(folderName: String): File = coreManager.getWebsiteVhostFile(folderName)
 
@@ -139,6 +151,161 @@ class DashboardViewModel(
 
     fun restartPhpFpm() = launchAction("PHP-FPM restarted") {
         coreManager.restartPhpFpm()
+    }
+
+    fun startMariaDb() = launchAction("MariaDB started") {
+        coreManager.startMariaDb()
+    }
+
+    fun stopMariaDb() = launchAction("MariaDB stopped") {
+        coreManager.stopMariaDb()
+    }
+
+    fun restartMariaDb() = launchAction("MariaDB restarted") {
+        coreManager.restartMariaDb()
+    }
+
+    fun validateMariaDb() = launchAction("MariaDB my.cnf validation passed") {
+        coreManager.validateMariaDbConfig()
+    }
+
+    fun verifyMariaDb() = launchAction("MariaDB 10.11 runtime verified") {
+        coreManager.verifyMariaDbRuntime()
+    }
+
+    fun updateMariaDbSettings(settings: MariaDbSettings) = launchAction("Saved & applied MariaDB my.cnf") {
+        coreManager.updateMariaDbSettings(settings)
+    }
+
+    fun changeMariaDbRootPassword(newPassword: String) = launchAction("Updated MariaDB root password") {
+        coreManager.changeMariaDbRootPassword(newPassword)
+    }
+
+    fun createMariaDbDatabase(name: String, charset: String, collation: String) =
+        launchAction("Created database '$name'") {
+            coreManager.createMariaDbDatabase(name, charset, collation)
+        }
+
+    fun dropMariaDbDatabase(name: String) = launchAction("Dropped database '$name'") {
+        coreManager.dropMariaDbDatabase(name)
+    }
+
+    suspend fun listMariaDbTables(databaseName: String): Result<List<String>> =
+        coreManager.listMariaDbTables(databaseName)
+
+    fun createMariaDbUser(username: String, host: String, password: String) =
+        launchAction("Created user '$username'@'$host'") {
+            coreManager.createMariaDbUser(username, host, password)
+        }
+
+    fun dropMariaDbUser(username: String, host: String) =
+        launchAction("Removed user '$username'@'$host'") {
+            coreManager.dropMariaDbUser(username, host)
+        }
+
+    fun grantMariaDbPrivileges(
+        username: String,
+        host: String,
+        databaseName: String,
+        privilege: DatabasePrivilege
+    ) = launchAction("Granted privileges to '$username'@'$host'") {
+        coreManager.grantMariaDbPrivileges(username, host, databaseName, privilege)
+    }
+
+    fun revokeMariaDbPrivileges(username: String, host: String, databaseName: String) =
+        launchAction("Revoked privileges from '$username'@'$host'") {
+            coreManager.revokeMariaDbPrivileges(username, host, databaseName)
+        }
+
+    suspend fun executeMariaDbSql(sql: String, databaseName: String?): Result<SqlExecutionResult> =
+        coreManager.executeMariaDbSql(sql, databaseName)
+
+    suspend fun readMariaDbErrorLog(): String = coreManager.readMariaDbErrorLog()
+
+    fun createLocalMariaDbBackup(databaseName: String?) = launchAction("Created local SQL dump backup") {
+        coreManager.createLocalMariaDbBackup(databaseName).map { }
+    }
+
+    fun restoreLocalMariaDbBackup(backupFile: File, databaseName: String?) =
+        launchAction("Restored SQL backup ${backupFile.name}") {
+            coreManager.restoreLocalMariaDbBackup(backupFile, databaseName)
+        }
+
+    fun deleteLocalMariaDbBackup(backupFile: File) =
+        launchAction("Deleted backup ${backupFile.name}") {
+            coreManager.deleteLocalMariaDbBackup(backupFile)
+        }
+
+    fun exportMariaDbDumpUri(
+        databaseName: String?,
+        streamOpener: (Uri) -> OutputStream?,
+        uri: Uri
+    ) {
+        viewModelScope.launch {
+            _uiState.value = DashboardUiState(isBusy = true)
+            val stream = streamOpener(uri)
+            if (stream == null) {
+                _uiState.value = DashboardUiState(
+                    isBusy = false,
+                    bannerMessage = "Unable to open SQL export destination",
+                    isBannerError = true
+                )
+                return@launch
+            }
+            val result = stream.use { coreManager.exportMariaDbDumpToStream(databaseName, it) }
+            _uiState.value = result.fold(
+                onSuccess = { bytes ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = "Exported SQL dump ($bytes bytes)",
+                        isBannerError = false
+                    )
+                },
+                onFailure = { err ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = err.message ?: "SQL export failed",
+                        isBannerError = true
+                    )
+                }
+            )
+        }
+    }
+
+    fun importMariaDbSqlUri(
+        databaseName: String?,
+        streamOpener: (Uri) -> InputStream?,
+        uri: Uri
+    ) {
+        viewModelScope.launch {
+            _uiState.value = DashboardUiState(isBusy = true)
+            val stream = streamOpener(uri)
+            if (stream == null) {
+                _uiState.value = DashboardUiState(
+                    isBusy = false,
+                    bannerMessage = "Unable to open selected .sql file",
+                    isBannerError = true
+                )
+                return@launch
+            }
+            val result = stream.use { coreManager.importMariaDbSqlFromStream(it, databaseName) }
+            _uiState.value = result.fold(
+                onSuccess = {
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = "Imported SQL script${databaseName?.let { " into '$it'" } ?: ""}",
+                        isBannerError = false
+                    )
+                },
+                onFailure = { err ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = err.message ?: "SQL import failed",
+                        isBannerError = true
+                    )
+                }
+            )
+        }
     }
 
     fun startAllServices() = launchAction("All active services started") {
