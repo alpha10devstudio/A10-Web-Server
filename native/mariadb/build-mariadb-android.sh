@@ -215,6 +215,15 @@ if os_cmake_dir.is_dir() and not android_cmake.exists():
         "SET(LIBRT \"\")\n"
         "SET(LIBCRYPT \"\")\n"
     )
+
+# Android Bionic lacks getpass(), exposing #ifndef HAVE_GETPASS in mysys/get_password.c
+# which uses iscntrl() and isspace() without including <ctype.h> (fatal in Clang 17)
+get_pw = src / "mysys" / "get_password.c"
+if get_pw.exists():
+    text = get_pw.read_text()
+    if "<ctype.h>" not in text:
+        text = text.replace("#include <m_ctype.h>\n", "#include <m_ctype.h>\n#include <ctype.h>\n", 1)
+        get_pw.write_text(text)
 PYEOF
 
 # 7. Stage 1: Build native host import_executables (comp_err, comp_sql, gen_lex_hash, etc.)
@@ -265,7 +274,7 @@ cmake -S "${MARIADB_SRC}" -B "${TARGET_BUILD_DIR}" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="/data/user/0/com.alpha10.webserver/files/a10/runtime/mariadb" \
   -DCMAKE_PREFIX_PATH="${STAGE_DIR}" \
-  -DCMAKE_C_FLAGS="${ANDROID_COMMON_FLAGS}" \
+  -DCMAKE_C_FLAGS="${ANDROID_COMMON_FLAGS} -Wno-error=implicit-function-declaration" \
   -DCMAKE_CXX_FLAGS="${ANDROID_COMMON_FLAGS}" \
   -DCMAKE_EXE_LINKER_FLAGS="-pie -L${STAGE_DIR}/lib" \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \

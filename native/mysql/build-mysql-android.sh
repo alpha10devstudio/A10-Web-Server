@@ -158,24 +158,143 @@ if [[ -z "${BOOST_DIR}" || ! -d "${BOOST_DIR}" ]]; then
 fi
 
 # Patch CMake/source for Android NDK Bionic API 26 cross-compilation
-python3 - <<PYEOF
+MYSQL_SRC="${MYSQL_SRC}" python3 - <<'PYEOF'
+import os
 import pathlib
 
-src = pathlib.Path("${MYSQL_SRC}")
+src = pathlib.Path(os.environ["MYSQL_SRC"])
 
+# 1. Android platform rules (loaded after PROJECT() via cmake/os/${CMAKE_SYSTEM_NAME}.cmake)
 os_cmake_dir = src / "cmake" / "os"
-android_cmake = os_cmake_dir / "Android.cmake"
 if os_cmake_dir.is_dir():
-    android_cmake.write_text(
+    (os_cmake_dir / "Android.cmake").write_text(
         "# Android NDK Bionic compatibility rules for A10 Web Server\n"
         "SET(LINUX 1)\n"
+        "SET(SYSTEM_TYPE \"Linux\")\n"
+        "IF(CMAKE_SYSTEM_PROCESSOR MATCHES \"aarch64\")\n"
+        "  SET(LINUX_ARM 1)\n"
+        "ENDIF()\n"
         "ADD_DEFINITIONS(-D_GNU_SOURCE -DMYSQL_ANDROID_BUILD)\n"
         "SET(LIBPTHREAD \"\")\n"
         "SET(LIBRT \"\")\n"
         "SET(LIBCRYPT \"\")\n"
         "SET(LIBNSL \"\")\n"
         "SET(LIBRESOLV \"\")\n"
+        "SET(LIBEXECINFO \"\")\n"
     )
+
+# 2. Allow MYSQL_ADD_EXECUTABLE to resolve host codegen tools cleanly during cross-compilation
+mae_path = src / "cmake" / "mysql_add_executable.cmake"
+if mae_path.exists():
+    mae = mae_path.read_text()
+    hook = (
+        "FUNCTION(MYSQL_ADD_EXECUTABLE target_arg)\n"
+        "  IF(CMAKE_CROSSCOMPILING AND DEFINED A10_HOST_TOOL_${target_arg} AND EXISTS \"${A10_HOST_TOOL_${target_arg}}\")\n"
+        "    IF(NOT TARGET ${target_arg})\n"
+        "      ADD_EXECUTABLE(${target_arg} IMPORTED GLOBAL)\n"
+        "      SET_TARGET_PROPERTIES(${target_arg} PROPERTIES IMPORTED_LOCATION \"${A10_HOST_TOOL_${target_arg}}\")\n"
+        "    ENDIF()\n"
+        "    RETURN()\n"
+        "  ENDIF()\n"
+    )
+    if "A10_HOST_TOOL_" not in mae:
+        assert "FUNCTION(MYSQL_ADD_EXECUTABLE target_arg)\n" in mae
+        mae = mae.replace("FUNCTION(MYSQL_ADD_EXECUTABLE target_arg)\n", hook, 1)
+        mae_path.write_text(mae)
+
+# 3. Import host comp_err when CMAKE_CROSSCOMPILING skips building it in utilities/CMakeLists.txt
+util_cmake = src / "utilities" / "CMakeLists.txt"
+if util_cmake.exists():
+    text = util_cmake.read_text()
+    target_snippet = (
+        "IF(NOT CMAKE_CROSSCOMPILING)\n"
+        "  MYSQL_ADD_EXECUTABLE(comp_err\n"
+        "    comp_err.cc\n"
+        "    COMPONENT Test\n"
+        "    LINK_LIBRARIES mysys\n"
+        "    )\n"
+        "ENDIF()"
+    )
+    if target_snippet in text and "A10_HOST_TOOL_comp_err" not in text:
+        replacement = target_snippet + (
+            "\nIF(CMAKE_CROSSCOMPILING AND DEFINED A10_HOST_TOOL_comp_err AND NOT TARGET comp_err)\n"
+            "  ADD_EXECUTABLE(comp_err IMPORTED GLOBAL)\n"
+            "  SET_TARGET_PROPERTIES(comp_err PROPERTIES IMPORTED_LOCATION \"${A10_HOST_TOOL_comp_err}\")\n"
+            "ENDIF()"
+        )
+        util_cmake.write_text(text.replace(target_snippet, replacement, 1))
+
+# 4. Guard TARGET_COMPILE_OPTIONS(gen_keyword_list PRIVATE ...) when imported
+sql_cmake = src / "sql" / "CMakeLists.txt"
+if sql_cmake.exists():
+    text = sql_cmake.read_text()
+    old = '  TARGET_COMPILE_OPTIONS(gen_keyword_list PRIVATE "-fno-lto")'
+    if old in text and "NOT CMAKE_CROSSCOMPILING" not in text.split(old)[0].splitlines()[-1]:
+        text = text.replace(
+            old,
+            '  IF(NOT CMAKE_CROSSCOMPILING)\n    TARGET_COMPILE_OPTIONS(gen_keyword_list PRIVATE "-fno-lto")\n  ENDIF()',
+            1,
+        )
+        sql_cmake.write_text(text)
+
+# 5. Use host protoc during cross-compile and link bundled protobuf statically on Android
+pb_cmake = src / "cmake" / "protobuf.cmake"
+if pb_cmake.exists():
+    text = pb_cmake.read_text()
+    old_protoc = '  SET(PROTOBUF_PROTOC_EXECUTABLE protoc CACHE INTERNAL "")'
+    if old_protoc in text and "A10_HOST_TOOL_protoc" not in text:
+        new_protoc = (
+            '  IF(CMAKE_CROSSCOMPILING AND DEFINED A10_HOST_TOOL_protoc AND EXISTS "${A10_HOST_TOOL_protoc}")\n'
+            '    SET(PROTOBUF_PROTOC_EXECUTABLE "${A10_HOST_TOOL_protoc}" CACHE INTERNAL "")\n'
+            '  ELSE()\n'
+            '    SET(PROTOBUF_PROTOC_EXECUTABLE protoc CACHE INTERNAL "")\n'
+            '  ENDIF()'
+        )
+        pb_cmake.write_text(text.replace(old_protoc, new_protoc, 1))
+
+pb_extra_cmake = src / "extra" / "protobuf" / "CMakeLists.txt"
+if pb_extra_cmake.exists():
+    text = pb_extra_cmake.read_text()
+    old_shared = '    SET(protobuf_BUILD_SHARED_LIBS ON CACHE INTERNAL "")'
+    if old_shared in text:
+        pb_extra_cmake.write_text(
+            text.replace(old_shared, '    SET(protobuf_BUILD_SHARED_LIBS OFF CACHE INTERNAL "")', 1)
+        )
+
+# 6. Skip executing libmysql_api_test during cross-compilation
+libmysql_cmake = src / "libmysql" / "CMakeLists.txt"
+if libmysql_cmake.exists():
+    text = libmysql_cmake.read_text()
+    marker = "# Verify that libmysql_api_test runs OK"
+    end_marker = "MY_ADD_CUSTOM_TARGET(run_libmysql_api_test ALL\n  DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/libmysql_api_test.out\n  )"
+    if marker in text and end_marker in text and "IF(NOT CMAKE_CROSSCOMPILING)\n# Verify that libmysql_api_test" not in text:
+        text = text.replace(marker, "IF(NOT CMAKE_CROSSCOMPILING)\n" + marker, 1)
+        text = text.replace(end_marker, end_marker + "\nENDIF()", 1)
+        libmysql_cmake.write_text(text)
+
+# 7. Fix missing <ctype.h> when HAVE_GETPASS is unset (Android Bionic)
+getpass_cc = src / "sql-common" / "get_password.cc"
+if getpass_cc.exists():
+    text = getpass_cc.read_text()
+    if "<ctype.h>" not in text and "<cctype>" not in text:
+        text = text.replace('#include "m_ctype.h"\n', '#include "m_ctype.h"\n#include <ctype.h>\n', 1)
+        getpass_cc.write_text(text)
+
+# 8. Android Bionic omits pthread_cancel(); guard my_thread_cancel cleanly
+my_thread_cc = src / "mysys" / "my_thread.cc"
+if my_thread_cc.exists():
+    text = my_thread_cc.read_text()
+    old_cancel = "  return pthread_cancel(thread->thread);"
+    if old_cancel in text and "__ANDROID__" not in text:
+        new_cancel = (
+            "#ifdef __ANDROID__\n"
+            "  (void)thread;\n"
+            "  return ENOSYS;\n"
+            "#else\n"
+            "  return pthread_cancel(thread->thread);\n"
+            "#endif"
+        )
+        my_thread_cc.write_text(text.replace(old_cancel, new_cancel, 1))
 PYEOF
 
 # 5. Stage 1: Build host helper executables for cross-compilation
@@ -197,27 +316,32 @@ cmake -S "${MYSQL_SRC}" -B "${HOST_BUILD_DIR}" \
   -DWITH_AUTHENTICATION_CLIENT_PLUGINS=OFF \
   -DWITH_NUMA=OFF
 
-cmake --build "${HOST_BUILD_DIR}" --target \
-  comp_err comp_client_err comp_sql gen_lex_hash gen_lex_token gen_pfs_lex_token \
-  -j"${CPUS}"
+HOST_TOOLS=(
+  comp_err
+  comp_client_err
+  comp_sql
+  uca9dump
+  gen_lex_hash
+  gen_lex_token
+  gen_keyword_list
+  protoc
+)
 
-# Export host tools into a cross-compilation import file if MySQL did not auto-generate one
+cmake --build "${HOST_BUILD_DIR}" --target "${HOST_TOOLS[@]}" -j"${CPUS}"
+
+# Record host tool paths in an initial CMake cache file for Stage 2
 IMPORT_CMAKE="${HOST_BUILD_DIR}/a10_import_executables.cmake"
 cat > "${IMPORT_CMAKE}" <<EOF
-# Auto-generated host import executables for MySQL 8.0 Android cross-compile
+# Auto-generated host tool paths for MySQL 8.0 Android cross-compile
 EOF
-for tool in comp_err comp_client_err comp_sql gen_lex_hash gen_lex_token gen_pfs_lex_token json_schema_embedder uca9dump; do
-  if cmake --build "${HOST_BUILD_DIR}" --target "${tool}" -j"${CPUS}" >/dev/null 2>&1 || true; then
-    TOOL_BIN="$(find "${HOST_BUILD_DIR}/runtime_output_directory" "${HOST_BUILD_DIR}" -maxdepth 4 -type f -name "${tool}" -executable -print -quit 2>/dev/null || true)"
-    if [[ -n "${TOOL_BIN}" ]]; then
-      cat >> "${IMPORT_CMAKE}" <<EOF
-IF(NOT TARGET ${tool})
-  ADD_EXECUTABLE(${tool} IMPORTED)
-  SET_TARGET_PROPERTIES(${tool} PROPERTIES IMPORTED_LOCATION "${TOOL_BIN}")
-ENDIF()
-EOF
-    fi
+for tool in "${HOST_TOOLS[@]}"; do
+  TOOL_BIN="$(find "${HOST_BUILD_DIR}/runtime_output_directory" "${HOST_BUILD_DIR}/bin" "${HOST_BUILD_DIR}" -maxdepth 5 \( -type f -o -type l \) -name "${tool}" -executable -print -quit 2>/dev/null || true)"
+  if [[ -z "${TOOL_BIN}" ]]; then
+    echo "ERROR: Required host codegen tool '${tool}' was not produced under ${HOST_BUILD_DIR}" >&2
+    exit 1
   fi
+  TOOL_BIN="$(readlink -f "${TOOL_BIN}")"
+  echo "SET(A10_HOST_TOOL_${tool} \"${TOOL_BIN}\" CACHE FILEPATH \"Host ${tool} binary\")" >> "${IMPORT_CMAKE}"
 done
 
 # 6. Stage 2: Cross-compile MySQL server, client & mysqldump for Android arm64-v8a
@@ -244,6 +368,16 @@ cmake -S "${MYSQL_SRC}" -B "${TARGET_BUILD_DIR}" \
   -DHAVE_FDATASYNC=1 \
   -DHAVE_POSIX_FALLOCATE=1 \
   -DHAVE_POLL_FINE_EXITCODE=0 \
+  -DHAVE_CLOCK_GETTIME_EXITCODE=0 \
+  -DHAVE_CLOCK_REALTIME_EXITCODE=0 \
+  -DHAVE_O_TMPFILE_EXITCODE=1 \
+  -DHAVE_SETNS_EXITCODE=1 \
+  -DHAVE_FALLOC_PUNCH_HOLE_AND_KEEP_SIZE_EXITCODE=0 \
+  -DHAVE_IB_GCC_SYNC_SYNCHRONISE=1 \
+  -DHAVE_IB_GCC_ATOMIC_THREAD_FENCE=1 \
+  -DHAVE_IB_LINUX_FUTEX=1 \
+  -DIGNORE_AIO_CHECK=ON \
+  -Dprotobuf_BUILD_PROTOC_BINARIES=OFF \
   -DWITH_SSL=system \
   -DOPENSSL_ROOT_DIR="${STAGE_DIR}" \
   -DOPENSSL_INCLUDE_DIR="${STAGE_DIR}/include" \
@@ -260,6 +394,8 @@ cmake -S "${MYSQL_SRC}" -B "${TARGET_BUILD_DIR}" \
   -DWITH_EDITLINE=bundled \
   -DCURSES_INCLUDE_PATH="${STAGE_DIR}/include" \
   -DCURSES_LIBRARY="${STAGE_DIR}/lib/libncurses.a" \
+  -DCURSES_NCURSES_LIBRARY="${STAGE_DIR}/lib/libncurses.a" \
+  -DHAVE_TPUTS_IN_CURSES=1 \
   -DWITH_UNIT_TESTS=OFF \
   -DWITH_ROUTER=OFF \
   -DWITH_MYSQLX=OFF \
