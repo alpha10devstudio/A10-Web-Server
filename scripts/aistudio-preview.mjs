@@ -21,7 +21,7 @@ const html = `<!doctype html>
   <div class="box">
     <h1>A10 Web Server (Android Project)</h1>
     <p><strong>Alpha 10 Dev Studio</strong> &bull; Package ID: <code>com.alpha10.webserver</code></p>
-    <p>This repository contains the native Android (Kotlin + Jetpack Compose + NDK/CMake) project and GitHub Actions workflows (<code>android-build.yml</code>, <code>nginx-build.yml</code>, <code>php-build.yml</code>, <code>apache-build.yml</code>).</p>
+    <p>This repository contains the native Android (Kotlin + Jetpack Compose + NDK/CMake) project and GitHub Actions workflows (<code>android-build.yml</code>, <code>nginx-build.yml</code>, <code>php-build.yml</code>, <code>apache-build.yml</code>, <code>mariadb-build.yml</code>).</p>
     <p>Native binaries and APKs are compiled on GitHub Actions, not inside the AI Studio browser preview container.</p>
   </div>
 </body>
