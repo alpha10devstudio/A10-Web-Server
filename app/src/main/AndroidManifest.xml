@@ -10,9 +10,9 @@
     <application
         android:name=".A10Application"
         android:allowBackup="false"
-        android:icon="@drawable/ic_server_notification"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:roundIcon="@drawable/ic_server_notification"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.A10WebServer">
 

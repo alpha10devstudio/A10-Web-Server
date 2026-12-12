@@ -87,6 +87,7 @@ fun DashboardScreen(
     lanAddresses: List<String>,
     websiteCount: Int,
     mariadbDatabasesCount: Int,
+    mysqlDatabasesCount: Int,
     activeWebsiteFolder: String,
     deviceMetrics: DeviceMetrics,
     onSelectWebEngine: (EngineType) -> Unit,
@@ -135,11 +136,17 @@ fun DashboardScreen(
         state = EngineState.NOT_INSTALLED,
         port = 3306
     )
+    val mysqlStatus = statuses[EngineType.MYSQL] ?: EngineStatus(
+        type = EngineType.MYSQL,
+        state = EngineState.NOT_INSTALLED,
+        port = 3307
+    )
 
     val isApacheSelected = activeWebEngine == EngineType.APACHE
     val isRunning = activeWebStatus.state == EngineState.RUNNING
     val isFpmRunning = phpFpmStatus.state == EngineState.RUNNING
     val isMariaRunning = mariaDbStatus.state == EngineState.RUNNING
+    val isMySqlRunning = mysqlStatus.state == EngineState.RUNNING
     val localIpDisplay = "127.0.0.1:$nginxPort"
     val localIpUrl = "http://127.0.0.1:$nginxPort"
     val localhostUrl = "http://localhost:$nginxPort"
@@ -594,20 +601,30 @@ fun DashboardScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                val runningDbCount = listOf(isMariaRunning, isMySqlRunning).count { it }
+                val anyDbInstalled = mariaDbStatus.isSupportedInCurrentBuild || mysqlStatus.isSupportedInCurrentBuild
                 val dbValueText = when {
-                    isMariaRunning -> "01 Running"
-                    mariaDbStatus.isSupportedInCurrentBuild -> "Ready (Stopped)"
+                    runningDbCount > 0 -> String.format(Locale.US, "%02d Running", runningDbCount)
+                    anyDbInstalled -> "Ready (Stopped)"
                     else -> "Not Installed"
                 }
-                val dbPort = mariaDbStatus.port ?: 3306
+                val mariaPort = mariaDbStatus.port ?: 3306
+                val mysqlPort = mysqlStatus.port ?: 3307
                 val dbSubtitleText = when {
-                    isMariaRunning -> "MariaDB :$dbPort \u2022 $mariadbDatabasesCount DB(s)"
-                    mariaDbStatus.isSupportedInCurrentBuild -> "MariaDB :$dbPort (${mariaDbStatus.bindAddress ?: "127.0.0.1"})"
-                    else -> "MariaDB 10.11 \u2022 Build native arm64"
+                    isMariaRunning && isMySqlRunning ->
+                        "Maria :$mariaPort ($mariadbDatabasesCount) • MySQL :$mysqlPort ($mysqlDatabasesCount)"
+                    isMariaRunning ->
+                        "MariaDB :$mariaPort \u2022 $mariadbDatabasesCount DB(s)"
+                    isMySqlRunning ->
+                        "MySQL :$mysqlPort (Exp.) \u2022 $mysqlDatabasesCount DB(s)"
+                    anyDbInstalled ->
+                        "Maria :$mariaPort • MySQL :$mysqlPort (Exp.)"
+                    else ->
+                        "MariaDB 10.11 & MySQL 8.0 (Exp.)"
                 }
                 val dbValueColor = when {
-                    isMariaRunning -> A10SuccessGreen
-                    mariaDbStatus.isSupportedInCurrentBuild -> Color(0xFF93C5FD)
+                    runningDbCount > 0 -> A10SuccessGreen
+                    anyDbInstalled -> Color(0xFF93C5FD)
                     else -> A10WarningAmber
                 }
                 DashboardStatCard(
@@ -725,7 +742,14 @@ fun DashboardScreen(
                         },
                         state = mariaDbStatus.state
                     )
-                    ServiceRow("MySQL (Experimental)", "Port 3307 (Phase 05)", EngineState.NOT_INSTALLED)
+                    ServiceRow(
+                        name = "MySQL 8.0 (Experimental)",
+                        meta = buildString {
+                            append(mysqlStatus.version?.let { "v$it \u2022 " } ?: "")
+                            append("${mysqlStatus.bindAddress ?: "127.0.0.1"}:${mysqlStatus.port ?: 3307}")
+                        },
+                        state = mysqlStatus.state
+                    )
                 }
             }
         }

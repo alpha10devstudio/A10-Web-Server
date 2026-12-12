@@ -14,6 +14,7 @@ class A10StorageManager(private val context: Context) {
     val mariadbRuntimeDir: File = File(runtimeDir, "mariadb")
     val mariadbShareDir: File = File(mariadbRuntimeDir, "share")
     val mysqlRuntimeDir: File = File(runtimeDir, "mysql")
+    val mysqlShareDir: File = File(mysqlRuntimeDir, "share")
 
     val websitesDir: File = File(rootDir, "websites")
     val defaultWebsiteDir: File = File(websitesDir, "default")
@@ -36,6 +37,7 @@ class A10StorageManager(private val context: Context) {
     val logsDir: File = File(rootDir, "logs")
     val backupsDir: File = File(rootDir, "backups")
     val mariadbBackupsDir: File = File(backupsDir, "mariadb")
+    val mysqlBackupsDir: File = File(backupsDir, "mysql")
     val tempDir: File = File(rootDir, "temp")
     val nginxTempDir: File = File(tempDir, "nginx")
     val apacheTempDir: File = File(tempDir, "apache")
@@ -44,6 +46,7 @@ class A10StorageManager(private val context: Context) {
     val phpSessionDir: File = File(phpTempDir, "sessions")
     val phpOpcacheDir: File = File(phpTempDir, "opcache")
     val mariadbTempDir: File = File(tempDir, "mariadb")
+    val mysqlTempDir: File = File(tempDir, "mysql")
     val metadataDir: File = File(rootDir, "metadata")
 
     val nativeLibraryDir: File
@@ -67,6 +70,8 @@ class A10StorageManager(private val context: Context) {
             mariadbShareDir,
             File(mariadbShareDir, "english"),
             mysqlRuntimeDir,
+            mysqlShareDir,
+            File(mysqlShareDir, "english"),
             websitesDir,
             defaultWebsiteDir,
             mariadbDataDir,
@@ -92,6 +97,7 @@ class A10StorageManager(private val context: Context) {
             File(logsDir, "installer"),
             backupsDir,
             mariadbBackupsDir,
+            mysqlBackupsDir,
             tempDir,
             nginxTempDir,
             File(nginxTempDir, "client_body"),
@@ -105,6 +111,7 @@ class A10StorageManager(private val context: Context) {
             phpSessionDir,
             phpOpcacheDir,
             mariadbTempDir,
+            mysqlTempDir,
             metadataDir
         )
         requiredDirs.forEach { dir ->

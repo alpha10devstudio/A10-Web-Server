@@ -40,7 +40,7 @@ enum class EngineType(
         displayName = "MySQL (Experimental)",
         defaultPort = 3307,
         category = EngineCategory.DATABASE,
-        phaseNote = "Experimental — Scheduled for Phase 05 (v0.5.0)"
+        phaseNote = "Phase 05 Experimental MySQL 8.0 Engine"
     )
 }
 

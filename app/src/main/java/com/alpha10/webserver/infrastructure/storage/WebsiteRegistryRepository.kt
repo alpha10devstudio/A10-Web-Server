@@ -6,6 +6,7 @@ import com.alpha10.webserver.domain.model.AppThemeMode
 import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalFileEntry
 import com.alpha10.webserver.domain.model.MariaDbSettings
+import com.alpha10.webserver.domain.model.MySqlSettings
 import com.alpha10.webserver.domain.model.PhpIniSettings
 import org.json.JSONArray
 import org.json.JSONObject
@@ -56,6 +57,9 @@ class WebsiteRegistryRepository(
 
     private val mariadbSettingsFile: File
         get() = File(storageManager.metadataDir, "mariadb_settings.json")
+
+    private val mysqlSettingsFile: File
+        get() = File(storageManager.metadataDir, "mysql_settings.json")
 
     fun loadWebsiteRecords(): List<PersistedWebsiteRecord> {
         storageManager.ensureDirectoryLayout()
@@ -227,6 +231,37 @@ class WebsiteRegistryRepository(
         mariadbSettingsFile.writeText(obj.toString(2))
     }
 
+    fun loadMySqlSettings(): MySqlSettings {
+        storageManager.ensureDirectoryLayout()
+        if (!mysqlSettingsFile.exists()) return MySqlSettings()
+        return runCatching {
+            val obj = JSONObject(mysqlSettingsFile.readText())
+            MySqlSettings(
+                port = obj.optInt("port", 3307).coerceIn(1024, 65535),
+                allowLan = obj.optBoolean("allowLan", false),
+                charset = obj.optString("charset", "utf8mb4").ifBlank { "utf8mb4" },
+                collation = obj.optString("collation", "utf8mb4_0900_ai_ci").ifBlank { "utf8mb4_0900_ai_ci" },
+                innodbBufferPoolSizeMb = obj.optInt("innodbBufferPoolSizeMb", 64).coerceIn(16, 512),
+                maxConnections = obj.optInt("maxConnections", 50).coerceIn(10, 200),
+                hasRootPassword = obj.optBoolean("hasRootPassword", false)
+            )
+        }.getOrDefault(MySqlSettings())
+    }
+
+    fun saveMySqlSettings(settings: MySqlSettings) {
+        storageManager.ensureDirectoryLayout()
+        val obj = JSONObject().apply {
+            put("port", settings.port)
+            put("allowLan", settings.allowLan)
+            put("charset", settings.charset)
+            put("collation", settings.collation)
+            put("innodbBufferPoolSizeMb", settings.innodbBufferPoolSizeMb)
+            put("maxConnections", settings.maxConnections)
+            put("hasRootPassword", settings.hasRootPassword)
+        }
+        mysqlSettingsFile.writeText(obj.toString(2))
+    }
+
     fun listDirectory(dir: File): Result<List<LocalFileEntry>> = runCatching {
         ensureInsideAllowedSandbox(dir)
         require(dir.exists() && dir.isDirectory) { "Directory does not exist: ${dir.name}" }
@@ -339,12 +374,13 @@ class WebsiteRegistryRepository(
         val allowedRoots = listOf(
             storageManager.websitesDir.canonicalPath,
             storageManager.configDir.canonicalPath,
-            storageManager.mariadbConfigDir.canonicalPath
+            storageManager.mariadbConfigDir.canonicalPath,
+            storageManager.mysqlConfigDir.canonicalPath
         )
         require(allowedRoots.any { root -> canonical == root || canonical.startsWith("$root${File.separator}") }) {
             "Access outside app websites/config sandbox is blocked"
         }
-        require(target.name != ".a10_client.cnf") {
+        require(target.name != ".a10_client.cnf" && target.name != ".a10_mysql_client.cnf") {
             "Protected credential file cannot be edited directly"
         }
     }

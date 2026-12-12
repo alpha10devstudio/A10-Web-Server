@@ -22,12 +22,14 @@ import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalFileEntry
 import com.alpha10.webserver.domain.model.LocalWebsite
 import com.alpha10.webserver.domain.model.MariaDbSettings
+import com.alpha10.webserver.domain.model.MySqlSettings
 import com.alpha10.webserver.domain.model.PhpIniSettings
 import com.alpha10.webserver.domain.model.SqlExecutionResult
 import com.alpha10.webserver.infrastructure.engine.ApacheConfigGenerator
 import com.alpha10.webserver.infrastructure.engine.ApacheEngine
 import com.alpha10.webserver.infrastructure.engine.MariaDbEngine
 import com.alpha10.webserver.infrastructure.engine.MariaDbInputValidator
+import com.alpha10.webserver.infrastructure.engine.MySqlEngine
 import com.alpha10.webserver.infrastructure.engine.NginxConfigGenerator
 import com.alpha10.webserver.infrastructure.engine.NginxEngine
 import com.alpha10.webserver.infrastructure.engine.PhpCliEngine
@@ -66,6 +68,7 @@ class ServerCoreManager(
     private val phpCliEngine: PhpCliEngine,
     private val phpFpmEngine: PhpFpmEngine,
     private val mariaDbEngine: MariaDbEngine,
+    private val mySqlEngine: MySqlEngine,
     private val packageInstaller: RuntimePackageInstaller,
     private val websiteRegistry: WebsiteRegistryRepository
 ) {
@@ -104,6 +107,18 @@ class ServerCoreManager(
     private val _mariadbBackups = MutableStateFlow<List<File>>(emptyList())
     val mariadbBackups: StateFlow<List<File>> = _mariadbBackups.asStateFlow()
 
+    private val _mysqlSettings = MutableStateFlow(MySqlSettings())
+    val mysqlSettings: StateFlow<MySqlSettings> = _mysqlSettings.asStateFlow()
+
+    private val _mysqlDatabases = MutableStateFlow<List<DatabaseSchemaInfo>>(emptyList())
+    val mysqlDatabases: StateFlow<List<DatabaseSchemaInfo>> = _mysqlDatabases.asStateFlow()
+
+    private val _mysqlUsers = MutableStateFlow<List<DatabaseUserInfo>>(emptyList())
+    val mysqlUsers: StateFlow<List<DatabaseUserInfo>> = _mysqlUsers.asStateFlow()
+
+    private val _mysqlBackups = MutableStateFlow<List<File>>(emptyList())
+    val mysqlBackups: StateFlow<List<File>> = _mysqlBackups.asStateFlow()
+
     private val _phpExtensions = MutableStateFlow<List<String>>(emptyList())
     val phpExtensions: StateFlow<List<String>> = _phpExtensions.asStateFlow()
 
@@ -140,6 +155,7 @@ class ServerCoreManager(
         val loadedPhpIni = websiteRegistry.loadPhpIniSettings()
         val loadedApacheSettings = websiteRegistry.loadApacheSettings()
         val loadedMariaDbSettings = websiteRegistry.loadMariaDbSettings()
+        val loadedMySqlSettings = websiteRegistry.loadMySqlSettings()
         val records = websiteRegistry.loadWebsiteRecords()
         val activeRecord = records.firstOrNull { it.folderName == loadedSettings.activeSiteFolder }
 
@@ -148,6 +164,7 @@ class ServerCoreManager(
         _phpIniSettings.value = loadedPhpIni
         _apacheSettings.value = loadedApacheSettings
         _mariadbSettings.value = loadedMariaDbSettings
+        _mysqlSettings.value = loadedMySqlSettings
         _nginxPort.value = loadedSettings.nginxPort
         _allowLanAccess.value = loadedSettings.allowLan
         _activeWebsiteFolder.value = loadedSettings.activeSiteFolder
@@ -155,6 +172,7 @@ class ServerCoreManager(
         phpCliEngine.updateIniSettings(loadedPhpIni)
         phpFpmEngine.updateIniSettings(loadedPhpIni)
         mariaDbEngine.configureSettings(loadedMariaDbSettings)
+        mySqlEngine.configureSettings(loadedMySqlSettings)
 
         nginxEngine.configureEndpoint(loadedSettings.nginxPort, loadedSettings.allowLan)
         nginxEngine.configurePhpIntegration(
@@ -175,6 +193,7 @@ class ServerCoreManager(
         phpCliEngine.install()
         phpFpmEngine.install()
         mariaDbEngine.install()
+        mySqlEngine.install()
 
         _phpExtensions.value = phpCliEngine.getLoadedExtensions()
         _apacheModules.value = apacheEngine.getLoadedModulesSnapshot()
@@ -188,13 +207,7 @@ class ServerCoreManager(
         val phpCliStatus = phpCliEngine.getStatus()
         val phpFpmStatus = phpFpmEngine.getStatus()
         val mariadbStatus = mariaDbEngine.getStatus()
-        val mysqlPlanned = EngineStatus(
-            type = EngineType.MYSQL,
-            state = EngineState.NOT_INSTALLED,
-            port = EngineType.MYSQL.defaultPort,
-            isSupportedInCurrentBuild = false,
-            errorMessage = null
-        )
+        val mysqlStatus = mySqlEngine.getStatus()
 
         _engineStatuses.value = mapOf(
             EngineType.NGINX to nginxStatus,
@@ -202,17 +215,24 @@ class ServerCoreManager(
             EngineType.PHP_CLI to phpCliStatus,
             EngineType.PHP_FPM to phpFpmStatus,
             EngineType.MARIADB to mariadbStatus,
-            EngineType.MYSQL to mysqlPlanned
+            EngineType.MYSQL to mysqlStatus
         )
         _phpExtensions.value = phpCliEngine.getLoadedExtensions()
         _apacheModules.value = apacheEngine.getLoadedModulesSnapshot()
         _apacheSslReady.value = apacheEngine.hasSslCertificate()
         _mariadbBackups.value = mariaDbEngine.listBackupFiles()
+        _mysqlBackups.value = mySqlEngine.listBackupFiles()
         if (mariadbStatus.state == EngineState.RUNNING) {
             refreshMariaDbMetadataInternal()
         } else {
             _mariadbDatabases.value = emptyList()
             _mariadbUsers.value = emptyList()
+        }
+        if (mysqlStatus.state == EngineState.RUNNING) {
+            refreshMySqlMetadataInternal()
+        } else {
+            _mysqlDatabases.value = emptyList()
+            _mysqlUsers.value = emptyList()
         }
         _lanAddresses.value = PortChecker.getLocalLanIpv4Addresses()
         refreshWebsitesAndMetrics()
@@ -570,10 +590,12 @@ class ServerCoreManager(
     suspend fun saveEditableTextFile(file: File, content: String): Result<Unit> = withContext(Dispatchers.IO) {
         val res = websiteRegistry.writeTextFile(file, content)
         if (res.isSuccess) {
+            val canonical = file.canonicalPath
             when {
                 file.name == "nginx.conf" -> nginxEngine.validate()
                 file.name == "httpd.conf" || file.parentFile?.name == "vhosts" -> apacheEngine.validate()
-                file.name == "my.cnf" -> mariaDbEngine.validate()
+                canonical == mariaDbEngine.myCnfFile.canonicalPath -> mariaDbEngine.validate()
+                canonical == mySqlEngine.myCnfFile.canonicalPath -> mySqlEngine.validate()
             }
         }
         res
@@ -584,6 +606,8 @@ class ServerCoreManager(
     fun getApacheConfFile(): File = apacheEngine.confFile
 
     fun getMariaDbConfFile(): File = mariaDbEngine.myCnfFile
+
+    fun getMySqlConfFile(): File = mySqlEngine.myCnfFile
 
     fun getWebsiteVhostFile(folderName: String): File = apacheEngine.getVhostFile(folderName)
 
@@ -607,6 +631,10 @@ class ServerCoreManager(
 
     suspend fun readMariaDbErrorLog(): String = withContext(Dispatchers.IO) {
         mariaDbEngine.readErrorLogTail(140)
+    }
+
+    suspend fun readMySqlErrorLog(): String = withContext(Dispatchers.IO) {
+        mySqlEngine.readErrorLogTail(140)
     }
 
     suspend fun selectWebServerEngine(target: EngineType): Result<Unit> {
@@ -982,6 +1010,205 @@ class ServerCoreManager(
             }
         }
 
+    suspend fun startMySql(): Result<Unit> {
+        val res = mySqlEngine.start()
+        refreshStatuses()
+        if (res.isSuccess) {
+            startForegroundService()
+        }
+        return res
+    }
+
+    suspend fun stopMySql(): Result<Unit> {
+        val res = mySqlEngine.stop()
+        refreshStatuses()
+        stopForegroundServiceIfIdle()
+        return res
+    }
+
+    suspend fun restartMySql(): Result<Unit> {
+        val res = mySqlEngine.restart()
+        refreshStatuses()
+        if (res.isSuccess) {
+            startForegroundService()
+        }
+        return res
+    }
+
+    suspend fun validateMySqlConfig(): Result<Unit> {
+        val res = mySqlEngine.validate()
+        if (res.isSuccess) {
+            logger.info("mysql", "MySQL configuration validation (--validate-config) passed")
+        } else {
+            logger.error("mysql", "MySQL config validation failed: ${res.exceptionOrNull()?.message}")
+        }
+        return res
+    }
+
+    suspend fun verifyMySqlRuntime(): Result<Unit> {
+        val res = mySqlEngine.install()
+        refreshStatuses()
+        return res
+    }
+
+    suspend fun updateMySqlSettings(settings: MySqlSettings): Result<Unit> = withContext(Dispatchers.IO) {
+        val sanitized = settings.copy(
+            port = settings.port.coerceIn(1024, 65535),
+            innodbBufferPoolSizeMb = settings.innodbBufferPoolSizeMb.coerceIn(16, 512),
+            maxConnections = settings.maxConnections.coerceIn(10, 200)
+        )
+        val configRes = mySqlEngine.configureSettings(sanitized)
+        if (configRes.isFailure) return@withContext configRes
+
+        websiteRegistry.saveMySqlSettings(sanitized)
+        _mysqlSettings.value = sanitized
+
+        val status = mySqlEngine.getStatus()
+        val finalRes = when {
+            status.state == EngineState.RUNNING -> mySqlEngine.restart()
+            status.isSupportedInCurrentBuild -> mySqlEngine.validate()
+            else -> Result.success(Unit)
+        }
+        if (finalRes.isSuccess) {
+            logger.info("mysql", "Saved MySQL my.cnf (${sanitized.bindAddress}:${sanitized.port}, buffer=${sanitized.innodbBufferPoolSizeMb}M)")
+        }
+        refreshStatuses()
+        finalRes
+    }
+
+    suspend fun changeMySqlRootPassword(newPassword: String): Result<Unit> {
+        val res = mySqlEngine.changeRootPassword(newPassword)
+        if (res.isSuccess) {
+            val updated = _mysqlSettings.value.copy(hasRootPassword = newPassword.isNotEmpty())
+            websiteRegistry.saveMySqlSettings(updated)
+            _mysqlSettings.value = updated
+        }
+        refreshStatuses()
+        return res
+    }
+
+    suspend fun refreshMySqlMetadata(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            refreshMySqlMetadataInternal()
+        }
+    }
+
+    suspend fun createMySqlDatabase(name: String, charset: String, collation: String): Result<Unit> {
+        val res = mySqlEngine.createDatabase(name, charset, collation)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun dropMySqlDatabase(name: String): Result<Unit> {
+        val res = mySqlEngine.dropDatabase(name)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun listMySqlTables(databaseName: String): Result<List<String>> =
+        mySqlEngine.listTables(databaseName)
+
+    suspend fun createMySqlUser(username: String, host: String, password: String): Result<Unit> {
+        val res = mySqlEngine.createUser(username, host, password)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun dropMySqlUser(username: String, host: String): Result<Unit> {
+        val res = mySqlEngine.dropUser(username, host)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun grantMySqlPrivileges(
+        username: String,
+        host: String,
+        databaseName: String,
+        privilege: DatabasePrivilege
+    ): Result<Unit> {
+        val res = mySqlEngine.grantPrivileges(username, host, databaseName, privilege)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun revokeMySqlPrivileges(username: String, host: String, databaseName: String): Result<Unit> {
+        val res = mySqlEngine.revokeAllPrivileges(username, host, databaseName)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun executeMySqlSql(sql: String, databaseName: String?): Result<SqlExecutionResult> {
+        val res = mySqlEngine.executeSql(sql, databaseName)
+        if (res.isSuccess) {
+            withContext(Dispatchers.IO) { refreshMySqlMetadataInternal() }
+        }
+        return res
+    }
+
+    suspend fun createLocalMySqlBackup(databaseName: String?): Result<File> = withContext(Dispatchers.IO) {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val base = databaseName?.takeIf { it.isNotBlank() }?.let { MariaDbInputValidator.validateDatabaseName(it) } ?: "all_databases"
+        val destFile = File(storageManager.mysqlBackupsDir, "${base}_$stamp.sql")
+        val res = mySqlEngine.exportDatabaseSql(databaseName, destFile)
+        _mysqlBackups.value = mySqlEngine.listBackupFiles()
+        refreshWebsitesAndMetrics()
+        res
+    }
+
+    suspend fun restoreLocalMySqlBackup(backupFile: File, databaseName: String?): Result<Unit> {
+        val res = mySqlEngine.importSqlFile(backupFile, databaseName)
+        if (res.isSuccess) refreshStatuses()
+        return res
+    }
+
+    suspend fun deleteLocalMySqlBackup(backupFile: File): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val canonicalTarget = backupFile.canonicalPath
+            val backupsRoot = storageManager.mysqlBackupsDir.canonicalPath
+            require(canonicalTarget.startsWith("$backupsRoot${File.separator}")) {
+                "Backup path outside MySQL backup sandbox blocked"
+            }
+            if (backupFile.exists() && !backupFile.delete()) {
+                error("Unable to delete ${backupFile.name}")
+            }
+            _mysqlBackups.value = mySqlEngine.listBackupFiles()
+            refreshWebsitesAndMetrics()
+        }
+    }
+
+    suspend fun exportMySqlDumpToStream(databaseName: String?, outputStream: OutputStream): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val tempFile = File.createTempFile("a10_mysql_export_", ".sql", storageManager.mysqlTempDir)
+                try {
+                    mySqlEngine.exportDatabaseSql(databaseName, tempFile).getOrThrow()
+                    var bytesWritten = 0L
+                    tempFile.inputStream().use { input ->
+                        bytesWritten = input.copyTo(outputStream)
+                    }
+                    bytesWritten.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                } finally {
+                    tempFile.delete()
+                }
+            }
+        }
+
+    suspend fun importMySqlSqlFromStream(inputStream: InputStream, databaseName: String?): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val tempFile = File.createTempFile("a10_mysql_import_", ".sql", storageManager.mysqlTempDir)
+                try {
+                    tempFile.outputStream().use { out ->
+                        inputStream.copyTo(out)
+                    }
+                    mySqlEngine.importSqlFile(tempFile, databaseName).getOrThrow()
+                } finally {
+                    tempFile.delete()
+                }
+                refreshStatuses()
+            }
+        }
+
     suspend fun startAllServices(): Result<Unit> {
         val fpmStatus = phpFpmEngine.getStatus()
         val fpmRes = if (fpmStatus.isSupportedInCurrentBuild) phpFpmEngine.start() else Result.success(Unit)
@@ -1008,6 +1235,7 @@ class ServerCoreManager(
         val apacheRes = apacheEngine.stop()
         val fpmRes = phpFpmEngine.stop()
         val dbRes = mariaDbEngine.stop()
+        val mysqlRes = mySqlEngine.stop()
         refreshStatuses()
         stopForegroundServiceIfIdle()
         return when {
@@ -1015,6 +1243,7 @@ class ServerCoreManager(
             apacheRes.isFailure -> apacheRes
             fpmRes.isFailure -> fpmRes
             dbRes.isFailure -> dbRes
+            mysqlRes.isFailure -> mysqlRes
             else -> Result.success(Unit)
         }
     }
@@ -1253,6 +1482,9 @@ class ServerCoreManager(
             storageManager.mariadbTempDir.walkTopDown()
                 .filter { it.isFile && it.name != "mysqld.pid" && it.name != "mysqld.sock" }
                 .forEach { it.delete() }
+            storageManager.mysqlTempDir.walkTopDown()
+                .filter { it.isFile && it.name != "mysqld.pid" && it.name != "mysql.sock" }
+                .forEach { it.delete() }
             storageManager.phpOpcacheDir.walkTopDown()
                 .filter { it.isFile }
                 .forEach { it.delete() }
@@ -1393,6 +1625,23 @@ class ServerCoreManager(
             )
         )
 
+        // 9. MySQL 8.0 Experimental Runtime Test
+        val mysqlBin = storageManager.getNativeLibraryFile("liba10_mysqld.so")
+        val mysqlClientBin = storageManager.getNativeLibraryFile("liba10_mysql.so")
+        val mysqlDumpBin = storageManager.getNativeLibraryFile("liba10_mysqldump.so")
+        val mysqlConfOk = mySqlEngine.validate().isSuccess
+        val mysqlErrmsgOk = File(storageManager.mysqlShareDir, "english/errmsg.sys").exists()
+        val mysqlAllOk = mysqlBin.exists() && mysqlBin.canExecute() &&
+            mysqlClientBin.exists() && mysqlDumpBin.exists() && mysqlErrmsgOk && mysqlConfOk
+        results.add(
+            DiagnosticCheckResult(
+                name = "MySQL 8.0 Experimental Runtime (--validate-config)",
+                passed = mysqlAllOk,
+                detail = "mysqld=${mysqlBin.exists()}, client=${mysqlClientBin.exists()}, dump=${mysqlDumpBin.exists()}, errmsg=$mysqlErrmsgOk, configValid=$mysqlConfOk",
+                suggestion = if (mysqlAllOk) null else "Build/stage liba10_mysqld*.so + mysql assets via CI or Settings -> Verify MySQL."
+            )
+        )
+
         _diagnostics.value = results
         logger.info("app", "Executed diagnostic suite (${results.count { it.passed }}/${results.size} checks passed)")
         results
@@ -1409,6 +1658,7 @@ class ServerCoreManager(
         apacheEngine.stop()
         phpFpmEngine.stop()
         mariaDbEngine.stop()
+        mySqlEngine.stop()
         refreshStatuses()
         context.stopService(Intent(context, A10ServerForegroundService::class.java))
     }
@@ -1417,6 +1667,12 @@ class ServerCoreManager(
         mariaDbEngine.listDatabases().onSuccess { _mariadbDatabases.value = it }
         mariaDbEngine.listUsers().onSuccess { _mariadbUsers.value = it }
         _mariadbBackups.value = mariaDbEngine.listBackupFiles()
+    }
+
+    private suspend fun refreshMySqlMetadataInternal() {
+        mySqlEngine.listDatabases().onSuccess { _mysqlDatabases.value = it }
+        mySqlEngine.listUsers().onSuccess { _mysqlUsers.value = it }
+        _mysqlBackups.value = mySqlEngine.listBackupFiles()
     }
 
     private fun syncApacheVirtualHosts(records: List<PersistedWebsiteRecord>) {

@@ -66,6 +66,7 @@ import com.alpha10.webserver.domain.model.EngineState
 import com.alpha10.webserver.domain.model.EngineStatus
 import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.MariaDbSettings
+import com.alpha10.webserver.domain.model.MySqlSettings
 import com.alpha10.webserver.domain.model.PhpIniSettings
 import com.alpha10.webserver.infrastructure.storage.AppUserSettings
 import com.alpha10.webserver.presentation.components.A10FeedbackBanner
@@ -88,6 +89,8 @@ fun SettingsScreen(
     apacheSslReady: Boolean,
     mariadbStatus: EngineStatus?,
     mariadbSettings: MariaDbSettings,
+    mysqlStatus: EngineStatus?,
+    mysqlSettings: MySqlSettings,
     phpIniSettings: PhpIniSettings,
     phpCliState: EngineState,
     phpFpmState: EngineState,
@@ -103,6 +106,7 @@ fun SettingsScreen(
     onSaveApacheSettings: (ApacheConfigSettings) -> Unit,
     onGenerateApacheSslCert: () -> Unit,
     onSaveMariaDbSettings: (MariaDbSettings) -> Unit,
+    onSaveMySqlSettings: (MySqlSettings) -> Unit,
     onSavePhpIniSettings: (PhpIniSettings) -> Unit,
     onUpdateAppearance: (AppThemeMode, AppLanguage) -> Unit,
     onUpdateSecurityAndLogging: (Boolean, Boolean) -> Unit,
@@ -110,6 +114,7 @@ fun SettingsScreen(
     onVerifyApache: () -> Unit,
     onVerifyPhp: () -> Unit,
     onVerifyMariaDb: () -> Unit,
+    onVerifyMySql: () -> Unit,
     onImportOfflinePackage: () -> Unit,
     onExportBackupZip: () -> Unit,
     onClearTempCache: () -> Unit,
@@ -146,6 +151,11 @@ fun SettingsScreen(
     var mariadbAllowLanToggle by remember(mariadbSettings) { mutableStateOf(mariadbSettings.allowLan) }
     var mariadbBufferPoolInput by remember(mariadbSettings) { mutableStateOf(mariadbSettings.innodbBufferPoolSizeMb.toString()) }
     var mariadbMaxConnInput by remember(mariadbSettings) { mutableStateOf(mariadbSettings.maxConnections.toString()) }
+
+    var mysqlPortInput by remember(mysqlSettings) { mutableStateOf(mysqlSettings.port.toString()) }
+    var mysqlAllowLanToggle by remember(mysqlSettings) { mutableStateOf(mysqlSettings.allowLan) }
+    var mysqlBufferPoolInput by remember(mysqlSettings) { mutableStateOf(mysqlSettings.innodbBufferPoolSizeMb.toString()) }
+    var mysqlMaxConnInput by remember(mysqlSettings) { mutableStateOf(mysqlSettings.maxConnections.toString()) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -260,7 +270,7 @@ fun SettingsScreen(
                 onToggle = { expandedSection = if (expandedSection == "defaults") "" else "defaults" }
             ) {
                 Text(
-                    text = "Active Web Server: ${activeWebEngine.displayName} (Mutual Exclusion Mode)\nPrimary Engine: Nginx 1.26.2 (Phase 01)\nPHP Runtime: PHP 8.3 CLI + PHP-FPM FastCGI (Phase 02)\nSecondary Engine: Apache HTTP Server 2.4.62 (Phase 03, HTTPS :${apacheSettings.httpsPort})\nPrimary Database: MariaDB 10.11.10 (Phase 04, Port ${mariadbSettings.port}, ${mariadbSettings.bindAddress})\nExperimental DB: MySQL Port 3307 (Phase 05)\nForeground Service Notification: Enabled when active",
+                    text = "Active Web Server: ${activeWebEngine.displayName} (Mutual Exclusion Mode)\nPrimary Engine: Nginx 1.26.2 (Phase 01)\nPHP Runtime: PHP 8.3 CLI + PHP-FPM FastCGI (Phase 02)\nSecondary Engine: Apache HTTP Server 2.4.62 (Phase 03, HTTPS :${apacheSettings.httpsPort})\nPrimary Database: MariaDB 10.11.10 (Phase 04, Port ${mariadbSettings.port}, ${mariadbSettings.bindAddress})\nExperimental DB: MySQL 8.0.40 (Phase 05, Port ${mysqlSettings.port}, ${mysqlSettings.bindAddress})\nForeground Service Notification: Enabled when active",
                     color = A10TextSecondary,
                     fontSize = 12.sp
                 )
@@ -597,14 +607,89 @@ fun SettingsScreen(
 
         item {
             SettingsExpandableCard(
+                icon = Icons.Outlined.Tune,
+                title = "MySQL 8.0 (Experimental) Config",
+                subtitle = "${mysqlSettings.bindAddress}:${mysqlSettings.port} \u2022 InnoDB ${mysqlSettings.innodbBufferPoolSizeMb}MB \u2022 ${mysqlStatus?.state?.label ?: EngineState.NOT_INSTALLED.label}",
+                expanded = expandedSection == "mysql",
+                onToggle = { expandedSection = if (expandedSection == "mysql") "" else "mysql" }
+            ) {
+                Text(
+                    text = "Experimental Status: ${mysqlStatus?.state?.label ?: EngineState.NOT_INSTALLED.label} \u2022 Version: ${mysqlStatus?.version ?: "8.0.40"} \u2022 Isolated under database/mysql/",
+                    fontSize = 12.sp,
+                    color = Color(0xFF93C5FD)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = mysqlPortInput,
+                        onValueChange = { mysqlPortInput = it.filter(Char::isDigit) },
+                        label = { Text("MySQL Port (3307)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = mysqlBufferPoolInput,
+                        onValueChange = { mysqlBufferPoolInput = it.filter(Char::isDigit) },
+                        label = { Text("InnoDB Pool (MB)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = mysqlMaxConnInput,
+                    onValueChange = { mysqlMaxConnInput = it.filter(Char::isDigit) },
+                    label = { Text("Max Connections (10 - 200)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Allow LAN DB Access (0.0.0.0)", color = A10TextPrimary, fontSize = 13.sp)
+                        Text("Keep disabled (127.0.0.1) unless remote LAN SQL access is needed", color = A10TextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(checked = mysqlAllowLanToggle, onCheckedChange = { mysqlAllowLanToggle = it })
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        onSaveMySqlSettings(
+                            mysqlSettings.copy(
+                                port = mysqlPortInput.toIntOrNull() ?: mysqlSettings.port,
+                                allowLan = mysqlAllowLanToggle,
+                                innodbBufferPoolSizeMb = mysqlBufferPoolInput.toIntOrNull() ?: mysqlSettings.innodbBufferPoolSizeMb,
+                                maxConnections = mysqlMaxConnInput.toIntOrNull() ?: mysqlSettings.maxConnections
+                            )
+                        )
+                    },
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save & Apply MySQL my.cnf", fontSize = 13.sp)
+                }
+            }
+        }
+
+        item {
+            SettingsExpandableCard(
                 icon = Icons.Outlined.Build,
                 title = "Runtime Management",
-                subtitle = "Nginx, Apache 2.4, PHP 8.3 & MariaDB 10.11 (Installed), MySQL (Phase 05)",
+                subtitle = "Nginx, Apache 2.4, PHP 8.3, MariaDB 10.11 & MySQL 8.0 (Exp.)",
                 expanded = expandedSection == "runtime",
                 onToggle = { expandedSection = if (expandedSection == "runtime") "" else "runtime" }
             ) {
                 Text(
-                    text = "Verify embedded arm64-v8a Nginx, Apache, PHP 8.3 & MariaDB 10.11 binaries or import offline SHA-256 verified ZIP bundles.",
+                    text = "Verify embedded arm64-v8a Nginx, Apache, PHP 8.3, MariaDB 10.11 & MySQL 8.0 (Experimental) binaries or import offline SHA-256 verified ZIP bundles.",
                     color = A10TextSecondary,
                     fontSize = 13.sp
                 )
@@ -649,6 +734,16 @@ fun SettingsScreen(
                     ) {
                         Text("Verify MariaDB", fontSize = 12.sp)
                     }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = onVerifyMySql,
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Verify MySQL 8.0 (Experimental)", fontSize = 12.sp)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
@@ -847,7 +942,7 @@ fun SettingsScreen(
                 onToggle = { expandedSection = if (expandedSection == "about") "" else "about" }
             ) {
                 Text(
-                    text = "A10 Web Server v${BuildConfig.VERSION_NAME}\nDeveloper: Alpha 10 Dev Studio\nTagline: Your Android. Your Server.\n\nBundled Open-Source Components:\n\u2022 Nginx 1.26.2 (BSD-2-Clause)\n\u2022 Apache HTTP Server 2.4.62 (Apache-2.0)\n\u2022 APR 1.7.5 & APR-util 1.6.3 (Apache-2.0)\n\u2022 PHP 8.3.14 CLI & PHP-FPM (PHP License 3.01)\n\u2022 MariaDB Server 10.11.10 (GPL-2.0)\n\u2022 OpenSSL 3.3.2 (Apache-2.0)\n\u2022 Expat 2.6.4, PCRE2 10.44 & Oniguruma 6.9.9 (MIT/BSD)\n\u2022 libxml2, libiconv, libpng, curl, libzip, ncurses, zlib",
+                    text = "A10 Web Server v${BuildConfig.VERSION_NAME}\nDeveloper: Alpha 10 Dev Studio\nTagline: Your Android. Your Server.\n\nBundled Open-Source Components:\n\u2022 Nginx 1.26.2 (BSD-2-Clause)\n\u2022 Apache HTTP Server 2.4.62 (Apache-2.0)\n\u2022 APR 1.7.5 & APR-util 1.6.3 (Apache-2.0)\n\u2022 PHP 8.3.14 CLI & PHP-FPM (PHP License 3.01)\n\u2022 MariaDB Server 10.11.10 (GPL-2.0)\n\u2022 MySQL 8.0.40 Community Server (GPL-2.0, Experimental)\n\u2022 OpenSSL 3.3.2 (Apache-2.0)\n\u2022 Expat 2.6.4, PCRE2 10.44 & Oniguruma 6.9.9 (MIT/BSD)\n\u2022 libxml2, libiconv, libpng, curl, libzip, ncurses, zlib",
                     color = A10TextSecondary,
                     fontSize = 12.sp
                 )

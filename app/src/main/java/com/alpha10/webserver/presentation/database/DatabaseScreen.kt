@@ -76,6 +76,7 @@ import com.alpha10.webserver.domain.model.EngineState
 import com.alpha10.webserver.domain.model.EngineStatus
 import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.MariaDbSettings
+import com.alpha10.webserver.domain.model.MySqlSettings
 import com.alpha10.webserver.domain.model.SqlExecutionResult
 import com.alpha10.webserver.presentation.components.A10FeedbackBanner
 import com.alpha10.webserver.presentation.components.A10SummaryTile
@@ -112,6 +113,11 @@ fun DatabaseScreen(
     users: List<DatabaseUserInfo>,
     backups: List<File>,
     mariaDbConfFile: File,
+    mysqlSettings: MySqlSettings,
+    mysqlDatabases: List<DatabaseSchemaInfo>,
+    mysqlUsers: List<DatabaseUserInfo>,
+    mysqlBackups: List<File>,
+    mySqlConfFile: File,
     confirmDestructive: Boolean,
     uiState: DashboardUiState,
     onStartMariaDb: () -> Unit,
@@ -121,21 +127,28 @@ fun DatabaseScreen(
     onVerifyMariaDb: () -> Unit,
     onSaveMariaDbSettings: (MariaDbSettings) -> Unit,
     onChangeRootPassword: (String) -> Unit,
+    onStartMySql: () -> Unit,
+    onStopMySql: () -> Unit,
+    onRestartMySql: () -> Unit,
+    onValidateMySql: () -> Unit,
+    onVerifyMySql: () -> Unit,
+    onSaveMySqlSettings: (MySqlSettings) -> Unit,
+    onChangeMySqlRootPassword: (String) -> Unit,
     onOpenMyCnfEditor: (File) -> Unit,
-    onCreateDatabase: (String, String, String) -> Unit,
-    onDropDatabase: (String) -> Unit,
-    onListTables: suspend (String) -> Result<List<String>>,
-    onCreateUser: (String, String, String) -> Unit,
-    onDropUser: (String, String) -> Unit,
-    onGrantPrivileges: (String, String, String, DatabasePrivilege) -> Unit,
-    onRevokePrivileges: (String, String, String) -> Unit,
-    onExecuteSql: suspend (String, String?) -> Result<SqlExecutionResult>,
-    onReadErrorLog: suspend () -> String,
-    onCreateLocalBackup: (String?) -> Unit,
-    onRestoreLocalBackup: (File, String?) -> Unit,
-    onDeleteLocalBackup: (File) -> Unit,
-    onExportSqlDumpSaf: (String?) -> Unit,
-    onImportSqlSaf: (String?) -> Unit,
+    onCreateDatabase: (EngineType, String, String, String) -> Unit,
+    onDropDatabase: (EngineType, String) -> Unit,
+    onListTables: suspend (EngineType, String) -> Result<List<String>>,
+    onCreateUser: (EngineType, String, String, String) -> Unit,
+    onDropUser: (EngineType, String, String) -> Unit,
+    onGrantPrivileges: (EngineType, String, String, String, DatabasePrivilege) -> Unit,
+    onRevokePrivileges: (EngineType, String, String, String) -> Unit,
+    onExecuteSql: suspend (EngineType, String, String?) -> Result<SqlExecutionResult>,
+    onReadErrorLog: suspend (EngineType) -> String,
+    onCreateLocalBackup: (EngineType, String?) -> Unit,
+    onRestoreLocalBackup: (EngineType, File, String?) -> Unit,
+    onDeleteLocalBackup: (EngineType, File) -> Unit,
+    onExportSqlDumpSaf: (EngineType, String?) -> Unit,
+    onImportSqlSaf: (EngineType, String?) -> Unit,
     onDismissBanner: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -150,21 +163,33 @@ fun DatabaseScreen(
         port = 3307
     )
 
+    var targetEngine by remember { mutableStateOf(EngineType.MARIADB) }
+    val isMySqlTarget = targetEngine == EngineType.MYSQL
+    val activeEngineStatus = if (isMySqlTarget) mysqlStatus else mariadbStatus
     val isMariaRunning = mariadbStatus.state == EngineState.RUNNING
-    val userDatabases = remember(databases) { databases.filter { !it.isSystemDatabase } }
+    val isMySqlRunning = mysqlStatus.state == EngineState.RUNNING
+    val isTargetRunning = activeEngineStatus.state == EngineState.RUNNING
+    val targetLabel = if (isMySqlTarget) "MySQL (Exp.)" else "MariaDB"
+
+    val activeDatabases = if (isMySqlTarget) mysqlDatabases else databases
+    val activeUsers = if (isMySqlTarget) mysqlUsers else users
+    val activeBackups = if (isMySqlTarget) mysqlBackups else backups
+    val userDatabases = remember(activeDatabases) { activeDatabases.filter { !it.isSystemDatabase } }
+    val totalUserDatabases = remember(databases, mysqlDatabases) {
+        databases.count { !it.isSystemDatabase } + mysqlDatabases.count { !it.isSystemDatabase }
+    }
     val runningDbCount = listOf(mariadbStatus, mysqlStatus).count { it.state == EngineState.RUNNING }
 
     var activeTab by remember { mutableStateOf(DatabaseTab.ENGINES) }
-    var infoDialogMessage by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     // Engine Settings & Root password dialogs
-    var showRootPasswordDialog by remember { mutableStateOf(false) }
+    var rootPasswordTargetEngine by remember { mutableStateOf<EngineType?>(null) }
     var newRootPwInput by remember { mutableStateOf("") }
-    var showConfigDialog by remember { mutableStateOf(false) }
-    var portInput by remember(mariadbSettings) { mutableStateOf(mariadbSettings.port.toString()) }
-    var allowLanToggle by remember(mariadbSettings) { mutableStateOf(mariadbSettings.allowLan) }
-    var bufferPoolInput by remember(mariadbSettings) { mutableStateOf(mariadbSettings.innodbBufferPoolSizeMb.toString()) }
-    var maxConnInput by remember(mariadbSettings) { mutableStateOf(mariadbSettings.maxConnections.toString()) }
+    var configDialogTargetEngine by remember { mutableStateOf<EngineType?>(null) }
+    var portInput by remember { mutableStateOf(mariadbSettings.port.toString()) }
+    var allowLanToggle by remember { mutableStateOf(mariadbSettings.allowLan) }
+    var bufferPoolInput by remember { mutableStateOf(mariadbSettings.innodbBufferPoolSizeMb.toString()) }
+    var maxConnInput by remember { mutableStateOf(mariadbSettings.maxConnections.toString()) }
 
     // Schema state
     var showSystemSchemas by remember { mutableStateOf(false) }
@@ -198,10 +223,17 @@ fun DatabaseScreen(
     var restoreTargetDb by remember { mutableStateOf<String?>(null) }
     var pendingDeleteBackup by remember { mutableStateOf<File?>(null) }
 
-    LaunchedEffect(activeTab, mariadbStatus.state) {
+    LaunchedEffect(activeTab, targetEngine, mariadbStatus.state, mysqlStatus.state) {
         if (activeTab == DatabaseTab.BACKUPS) {
-            errorLogText = onReadErrorLog()
+            errorLogText = onReadErrorLog(targetEngine)
         }
+    }
+
+    LaunchedEffect(targetEngine) {
+        selectedSqlDb = null
+        sqlResult = null
+        sqlError = null
+        inspectedDbTables = null
     }
 
     LazyColumn(
@@ -217,7 +249,7 @@ fun DatabaseScreen(
                     color = A10TextPrimary
                 )
                 Text(
-                    text = "MariaDB 10.11 offline RDBMS & database manager",
+                    text = "MariaDB 10.11 & MySQL 8.0 (Experimental) isolated engines",
                     style = MaterialTheme.typography.bodyMedium,
                     color = A10TextSecondary
                 )
@@ -261,7 +293,7 @@ fun DatabaseScreen(
                     modifier = Modifier.weight(1f)
                 )
                 A10SummaryTile(
-                    value = String.format(Locale.US, "%02d", userDatabases.size),
+                    value = String.format(Locale.US, "%02d", totalUserDatabases),
                     label = "User DBs",
                     valueColor = Color(0xFF93C5FD),
                     modifier = Modifier.weight(1f)
@@ -298,6 +330,40 @@ fun DatabaseScreen(
             }
         }
 
+        if (activeTab != DatabaseTab.ENGINES) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Engine:", fontSize = 12.sp, color = A10TextSecondary)
+                    FilterChip(
+                        selected = targetEngine == EngineType.MARIADB,
+                        onClick = { targetEngine = EngineType.MARIADB },
+                        label = {
+                            Text(
+                                text = "MariaDB :${mariadbSettings.port}" + if (isMariaRunning) " (On)" else "",
+                                fontSize = 11.sp
+                            )
+                        },
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    FilterChip(
+                        selected = targetEngine == EngineType.MYSQL,
+                        onClick = { targetEngine = EngineType.MYSQL },
+                        label = {
+                            Text(
+                                text = "MySQL :${mysqlSettings.port} Exp." + if (isMySqlRunning) " (On)" else "",
+                                fontSize = 11.sp
+                            )
+                        },
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                }
+            }
+        }
+
         when (activeTab) {
             DatabaseTab.ENGINES -> {
                 item {
@@ -315,67 +381,39 @@ fun DatabaseScreen(
                             allowLanToggle = mariadbSettings.allowLan
                             bufferPoolInput = mariadbSettings.innodbBufferPoolSizeMb.toString()
                             maxConnInput = mariadbSettings.maxConnections.toString()
-                            showConfigDialog = true
+                            configDialogTargetEngine = EngineType.MARIADB
                         },
                         onOpenMyCnf = { onOpenMyCnfEditor(mariaDbConfFile) },
                         onChangeRootPassword = {
                             newRootPwInput = ""
-                            showRootPasswordDialog = true
+                            rootPasswordTargetEngine = EngineType.MARIADB
                         }
                     )
                 }
 
                 item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
-                        border = BorderStroke(1.dp, A10SurfaceBorder),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(A10SurfaceElevated),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("My", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFF93C5FD))
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text("MySQL (Experimental)", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
-                                        Text("Separate Database Engine • Isolated directory", fontSize = 12.sp, color = A10TextSecondary)
-                                    }
-                                }
-                                EngineStatusPill(state = mysqlStatus.state)
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "Port: ${mysqlStatus.port ?: 3307} (127.0.0.1) • files/a10/database/mysql/ (Phase 05)",
-                                fontSize = 12.sp,
-                                color = A10TextSecondary
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = {
-                                    infoDialogMessage = "MySQL Experimental (Phase 05)" to
-                                        "MySQL is planned for Phase 05 (v0.5.0) on isolated port 3307 under files/a10/database/mysql/ and will never share MariaDB's data directory."
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, A10SurfaceBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Phase 05 Roadmap Info", fontSize = 12.sp)
-                            }
+                    MySqlEngineCard(
+                        status = mysqlStatus,
+                        settings = mysqlSettings,
+                        isBusy = uiState.isBusy,
+                        onStart = onStartMySql,
+                        onStop = onStopMySql,
+                        onRestart = onRestartMySql,
+                        onValidate = onValidateMySql,
+                        onVerify = onVerifyMySql,
+                        onConfigure = {
+                            portInput = mysqlSettings.port.toString()
+                            allowLanToggle = mysqlSettings.allowLan
+                            bufferPoolInput = mysqlSettings.innodbBufferPoolSizeMb.toString()
+                            maxConnInput = mysqlSettings.maxConnections.toString()
+                            configDialogTargetEngine = EngineType.MYSQL
+                        },
+                        onOpenMyCnf = { onOpenMyCnfEditor(mySqlConfFile) },
+                        onChangeRootPassword = {
+                            newRootPwInput = ""
+                            rootPasswordTargetEngine = EngineType.MYSQL
                         }
-                    }
+                    )
                 }
             }
 
@@ -394,9 +432,9 @@ fun DatabaseScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Databases & Schemas", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
+                                    Text("$targetLabel Databases", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
                                     Text(
-                                        text = if (isMariaRunning) "${userDatabases.size} user database(s) active" else "Start MariaDB to manage databases",
+                                        text = if (isTargetRunning) "${userDatabases.size} user database(s) active" else "Start $targetLabel to manage databases",
                                         fontSize = 12.sp,
                                         color = A10TextSecondary
                                     )
@@ -404,11 +442,11 @@ fun DatabaseScreen(
                                 Button(
                                     onClick = {
                                         newDbName = ""
-                                        newDbCharset = mariadbSettings.charset
-                                        newDbCollation = mariadbSettings.collation
+                                        newDbCharset = if (isMySqlTarget) mysqlSettings.charset else mariadbSettings.charset
+                                        newDbCollation = if (isMySqlTarget) mysqlSettings.collation else mariadbSettings.collation
                                         showCreateDbDialog = true
                                     },
-                                    enabled = isMariaRunning && !uiState.isBusy,
+                                    enabled = isTargetRunning && !uiState.isBusy,
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue)
                                 ) {
@@ -429,17 +467,17 @@ fun DatabaseScreen(
                     }
                 }
 
-                val shownSchemas = databases.filter { showSystemSchemas || !it.isSystemDatabase }
-                if (!isMariaRunning) {
+                val shownSchemas = activeDatabases.filter { showSystemSchemas || !it.isSystemDatabase }
+                if (!isTargetRunning) {
                     item {
-                        EmptyStateCard("MariaDB is currently stopped. Start MariaDB on the Engines tab to view or create schemas.")
+                        EmptyStateCard("$targetLabel is currently stopped. Start $targetLabel on the Engines tab to view or create schemas.")
                     }
                 } else if (shownSchemas.isEmpty()) {
                     item {
-                        EmptyStateCard("No user databases created yet. Tap 'New DB' above to create your first schema.")
+                        EmptyStateCard("No user databases created yet in $targetLabel. Tap 'New DB' above to create your first schema.")
                     }
                 } else {
-                    items(shownSchemas, key = { it.name }) { db ->
+                    items(shownSchemas, key = { "${targetEngine.name}_${it.name}" }) { db ->
                         Card(
                             colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
                             border = BorderStroke(1.dp, A10SurfaceBorder),
@@ -481,7 +519,7 @@ fun DatabaseScreen(
                                     OutlinedButton(
                                         onClick = {
                                             scope.launch {
-                                                onListTables(db.name).onSuccess { tables ->
+                                                onListTables(targetEngine, db.name).onSuccess { tables ->
                                                     inspectedDbTables = db.name to tables
                                                 }
                                             }
@@ -496,7 +534,7 @@ fun DatabaseScreen(
 
                                     if (!db.isSystemDatabase) {
                                         OutlinedButton(
-                                            onClick = { onCreateLocalBackup(db.name) },
+                                            onClick = { onCreateLocalBackup(targetEngine, db.name) },
                                             enabled = !uiState.isBusy,
                                             shape = RoundedCornerShape(8.dp),
                                             border = BorderStroke(1.dp, A10SurfaceBorder)
@@ -506,7 +544,7 @@ fun DatabaseScreen(
                                             Text("Backup", fontSize = 11.sp)
                                         }
                                         OutlinedButton(
-                                            onClick = { onExportSqlDumpSaf(db.name) },
+                                            onClick = { onExportSqlDumpSaf(targetEngine, db.name) },
                                             enabled = !uiState.isBusy,
                                             shape = RoundedCornerShape(8.dp),
                                             border = BorderStroke(1.dp, A10SurfaceBorder)
@@ -516,7 +554,7 @@ fun DatabaseScreen(
                                             Text("Export .sql", fontSize = 11.sp)
                                         }
                                         OutlinedButton(
-                                            onClick = { onImportSqlSaf(db.name) },
+                                            onClick = { onImportSqlSaf(targetEngine, db.name) },
                                             enabled = !uiState.isBusy,
                                             shape = RoundedCornerShape(8.dp),
                                             border = BorderStroke(1.dp, A10SurfaceBorder)
@@ -530,7 +568,7 @@ fun DatabaseScreen(
                                                 if (confirmDestructive) {
                                                     pendingDropDb = db.name
                                                 } else {
-                                                    onDropDatabase(db.name)
+                                                    onDropDatabase(targetEngine, db.name)
                                                 }
                                             },
                                             enabled = !uiState.isBusy,
@@ -565,7 +603,7 @@ fun DatabaseScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Users & Privileges", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
+                                Text("$targetLabel Users & Privileges", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
                                 Text(
                                     text = "Manage local DB accounts & per-database grants",
                                     fontSize = 12.sp,
@@ -579,7 +617,7 @@ fun DatabaseScreen(
                                     newUserPassword = ""
                                     showCreateUserDialog = true
                                 },
-                                enabled = isMariaRunning && !uiState.isBusy,
+                                enabled = isTargetRunning && !uiState.isBusy,
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue)
                             ) {
@@ -591,12 +629,12 @@ fun DatabaseScreen(
                     }
                 }
 
-                if (!isMariaRunning) {
+                if (!isTargetRunning) {
                     item {
-                        EmptyStateCard("Start MariaDB on the Engines tab to view or create database users.")
+                        EmptyStateCard("Start $targetLabel on the Engines tab to view or create database users.")
                     }
                 } else {
-                    items(users, key = { "${it.username}@${it.host}" }) { account ->
+                    items(activeUsers, key = { "${targetEngine.name}_${it.username}@${it.host}" }) { account ->
                         Card(
                             colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
                             border = BorderStroke(1.dp, A10SurfaceBorder),
@@ -644,7 +682,7 @@ fun DatabaseScreen(
                                                 if (confirmDestructive) {
                                                     pendingDropUser = account
                                                 } else {
-                                                    onDropUser(account.username, account.host)
+                                                    onDropUser(targetEngine, account.username, account.host)
                                                 }
                                             },
                                             enabled = !uiState.isBusy,
@@ -731,7 +769,7 @@ fun DatabaseScreen(
                                         sqlError = null
                                         sqlRunning = true
                                         scope.launch {
-                                            onExecuteSql(sqlQueryInput, selectedSqlDb).fold(
+                                            onExecuteSql(targetEngine, sqlQueryInput, selectedSqlDb).fold(
                                                 onSuccess = { sqlResult = it },
                                                 onFailure = { err ->
                                                     sqlResult = null
@@ -741,12 +779,12 @@ fun DatabaseScreen(
                                             sqlRunning = false
                                         }
                                     },
-                                    enabled = isMariaRunning && !sqlRunning && sqlQueryInput.isNotBlank(),
+                                    enabled = isTargetRunning && !sqlRunning && sqlQueryInput.isNotBlank(),
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Execute SQL", fontSize = 12.sp)
+                                    Text("Execute SQL ($targetLabel)", fontSize = 12.sp)
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -829,9 +867,13 @@ fun DatabaseScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Backup & Logical SQL Export", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
+                            Text("$targetLabel Backup & Logical SQL Export", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
                             Text(
-                                text = "Uses engine-safe mariadb-dump logical SQL exports instead of raw live data-directory copies.",
+                                text = if (isMySqlTarget) {
+                                    "Uses mysqldump logical SQL exports (--set-gtid-purged=OFF) in files/a10/backups/mysql/."
+                                } else {
+                                    "Uses engine-safe mariadb-dump logical SQL exports instead of raw live data-directory copies."
+                                },
                                 fontSize = 12.sp,
                                 color = A10TextSecondary
                             )
@@ -840,8 +882,8 @@ fun DatabaseScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
-                                    onClick = { onCreateLocalBackup(null) },
-                                    enabled = isMariaRunning && !uiState.isBusy,
+                                    onClick = { onCreateLocalBackup(targetEngine, null) },
+                                    enabled = isTargetRunning && !uiState.isBusy,
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue)
                                 ) {
@@ -850,16 +892,16 @@ fun DatabaseScreen(
                                     Text("Backup All DBs Locally", fontSize = 12.sp)
                                 }
                                 OutlinedButton(
-                                    onClick = { onExportSqlDumpSaf(null) },
-                                    enabled = isMariaRunning && !uiState.isBusy,
+                                    onClick = { onExportSqlDumpSaf(targetEngine, null) },
+                                    enabled = isTargetRunning && !uiState.isBusy,
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, A10SurfaceBorder)
                                 ) {
                                     Text("Export All (.sql)", fontSize = 12.sp)
                                 }
                                 OutlinedButton(
-                                    onClick = { onImportSqlSaf(null) },
-                                    enabled = isMariaRunning && !uiState.isBusy,
+                                    onClick = { onImportSqlSaf(targetEngine, null) },
+                                    enabled = isTargetRunning && !uiState.isBusy,
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, A10SurfaceBorder)
                                 ) {
@@ -870,8 +912,8 @@ fun DatabaseScreen(
                     }
                 }
 
-                if (backups.isNotEmpty()) {
-                    items(backups, key = { it.absolutePath }) { backup ->
+                if (activeBackups.isNotEmpty()) {
+                    items(activeBackups, key = { it.absolutePath }) { backup ->
                         Card(
                             colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
                             border = BorderStroke(1.dp, A10SurfaceBorder),
@@ -895,7 +937,7 @@ fun DatabaseScreen(
                                             restoreTargetDb = null
                                             pendingRestoreBackup = backup
                                         },
-                                        enabled = isMariaRunning && !uiState.isBusy,
+                                        enabled = isTargetRunning && !uiState.isBusy,
                                         shape = RoundedCornerShape(8.dp),
                                         border = BorderStroke(1.dp, A10SurfaceBorder)
                                     ) {
@@ -908,7 +950,7 @@ fun DatabaseScreen(
                                             if (confirmDestructive) {
                                                 pendingDeleteBackup = backup
                                             } else {
-                                                onDeleteLocalBackup(backup)
+                                                onDeleteLocalBackup(targetEngine, backup)
                                             }
                                         },
                                         enabled = !uiState.isBusy,
@@ -936,9 +978,9 @@ fun DatabaseScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("MariaDB Error Log", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
+                                Text("$targetLabel Error Log", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
                                 OutlinedButton(
-                                    onClick = { scope.launch { errorLogText = onReadErrorLog() } },
+                                    onClick = { scope.launch { errorLogText = onReadErrorLog(targetEngine) } },
                                     shape = RoundedCornerShape(8.dp),
                                     border = BorderStroke(1.dp, A10SurfaceBorder)
                                 ) {
@@ -955,7 +997,13 @@ fun DatabaseScreen(
                                     .padding(10.dp)
                             ) {
                                 Text(
-                                    text = errorLogText.ifBlank { "No entries in database/mariadb/logs/mariadb-error.log yet." },
+                                    text = errorLogText.ifBlank {
+                                        if (isMySqlTarget) {
+                                            "No entries in database/mysql/logs/mysql-error.log yet."
+                                        } else {
+                                            "No entries in database/mariadb/logs/mariadb-error.log yet."
+                                        }
+                                    },
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 11.sp,
                                     color = A10TextSecondary
@@ -971,29 +1019,23 @@ fun DatabaseScreen(
     }
 
     // Dialogs
-    infoDialogMessage?.let { (title, body) ->
+    configDialogTargetEngine?.let { cfgEngine ->
+        val isMySqlCfg = cfgEngine == EngineType.MYSQL
         AlertDialog(
-            onDismissRequest = { infoDialogMessage = null },
+            onDismissRequest = { configDialogTargetEngine = null },
             containerColor = A10SurfaceSlate,
-            title = { Text(title, color = A10TextPrimary) },
-            text = { Text(body, color = A10TextSecondary, fontSize = 14.sp) },
-            confirmButton = {
-                TextButton(onClick = { infoDialogMessage = null }) { Text("OK") }
-            }
-        )
-    }
-
-    if (showConfigDialog) {
-        AlertDialog(
-            onDismissRequest = { showConfigDialog = false },
-            containerColor = A10SurfaceSlate,
-            title = { Text("MariaDB Settings (my.cnf)", color = A10TextPrimary) },
+            title = {
+                Text(
+                    text = if (isMySqlCfg) "MySQL (Exp.) Settings (my.cnf)" else "MariaDB Settings (my.cnf)",
+                    color = A10TextPrimary
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = portInput,
                         onValueChange = { portInput = it.filter(Char::isDigit) },
-                        label = { Text("TCP Port (default 3306)") },
+                        label = { Text(if (isMySqlCfg) "TCP Port (default 3307)" else "TCP Port (default 3306)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -1034,33 +1076,54 @@ fun DatabaseScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        showConfigDialog = false
-                        onSaveMariaDbSettings(
-                            mariadbSettings.copy(
-                                port = portInput.toIntOrNull() ?: mariadbSettings.port,
-                                allowLan = allowLanToggle,
-                                innodbBufferPoolSizeMb = bufferPoolInput.toIntOrNull() ?: mariadbSettings.innodbBufferPoolSizeMb,
-                                maxConnections = maxConnInput.toIntOrNull() ?: mariadbSettings.maxConnections
+                        configDialogTargetEngine = null
+                        if (isMySqlCfg) {
+                            onSaveMySqlSettings(
+                                mysqlSettings.copy(
+                                    port = portInput.toIntOrNull() ?: mysqlSettings.port,
+                                    allowLan = allowLanToggle,
+                                    innodbBufferPoolSizeMb = bufferPoolInput.toIntOrNull() ?: mysqlSettings.innodbBufferPoolSizeMb,
+                                    maxConnections = maxConnInput.toIntOrNull() ?: mysqlSettings.maxConnections
+                                )
                             )
-                        )
+                        } else {
+                            onSaveMariaDbSettings(
+                                mariadbSettings.copy(
+                                    port = portInput.toIntOrNull() ?: mariadbSettings.port,
+                                    allowLan = allowLanToggle,
+                                    innodbBufferPoolSizeMb = bufferPoolInput.toIntOrNull() ?: mariadbSettings.innodbBufferPoolSizeMb,
+                                    maxConnections = maxConnInput.toIntOrNull() ?: mariadbSettings.maxConnections
+                                )
+                            )
+                        }
                     }
                 ) { Text("Save & Apply") }
             },
             dismissButton = {
-                TextButton(onClick = { showConfigDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { configDialogTargetEngine = null }) { Text("Cancel") }
             }
         )
     }
 
-    if (showRootPasswordDialog) {
+    rootPasswordTargetEngine?.let { pwEngine ->
+        val isMySqlPw = pwEngine == EngineType.MYSQL
         AlertDialog(
-            onDismissRequest = { showRootPasswordDialog = false },
+            onDismissRequest = { rootPasswordTargetEngine = null },
             containerColor = A10SurfaceSlate,
-            title = { Text("Set MariaDB Root Password", color = A10TextPrimary) },
+            title = {
+                Text(
+                    text = if (isMySqlPw) "Set MySQL Root Password" else "Set MariaDB Root Password",
+                    color = A10TextPrimary
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Applies to 'root'@'localhost' and 'root'@'127.0.0.1'. Client tools authenticate automatically via protected .a10_client.cnf (0600).",
+                        text = if (isMySqlPw) {
+                            "Applies to 'root'@'localhost' and 'root'@'127.0.0.1' via ALTER USER. Client tools use protected .a10_mysql_client.cnf (0600)."
+                        } else {
+                            "Applies to 'root'@'localhost' and 'root'@'127.0.0.1'. Client tools authenticate automatically via protected .a10_client.cnf (0600)."
+                        },
                         fontSize = 12.sp,
                         color = A10TextSecondary
                     )
@@ -1077,13 +1140,17 @@ fun DatabaseScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        showRootPasswordDialog = false
-                        onChangeRootPassword(newRootPwInput)
+                        rootPasswordTargetEngine = null
+                        if (isMySqlPw) {
+                            onChangeMySqlRootPassword(newRootPwInput)
+                        } else {
+                            onChangeRootPassword(newRootPwInput)
+                        }
                     }
                 ) { Text("Update Password") }
             },
             dismissButton = {
-                TextButton(onClick = { showRootPasswordDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { rootPasswordTargetEngine = null }) { Text("Cancel") }
             }
         )
     }
@@ -1092,7 +1159,7 @@ fun DatabaseScreen(
         AlertDialog(
             onDismissRequest = { showCreateDbDialog = false },
             containerColor = A10SurfaceSlate,
-            title = { Text("Create Database", color = A10TextPrimary) },
+            title = { Text("Create $targetLabel Database", color = A10TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -1122,7 +1189,7 @@ fun DatabaseScreen(
                 Button(
                     onClick = {
                         showCreateDbDialog = false
-                        onCreateDatabase(newDbName, newDbCharset, newDbCollation)
+                        onCreateDatabase(targetEngine, newDbName, newDbCharset, newDbCollation)
                     }
                 ) { Text("Create") }
             },
@@ -1136,7 +1203,7 @@ fun DatabaseScreen(
         AlertDialog(
             onDismissRequest = { pendingDropDb = null },
             containerColor = A10SurfaceSlate,
-            title = { Text("Drop Database?", color = A10TextPrimary) },
+            title = { Text("Drop $targetLabel Database?", color = A10TextPrimary) },
             text = {
                 Text(
                     "Permanently delete database '$dbName' and all of its tables? This cannot be undone.",
@@ -1148,7 +1215,7 @@ fun DatabaseScreen(
                 Button(
                     onClick = {
                         pendingDropDb = null
-                        onDropDatabase(dbName)
+                        onDropDatabase(targetEngine, dbName)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = A10ErrorRed)
                 ) { Text("Drop Database") }
@@ -1185,7 +1252,7 @@ fun DatabaseScreen(
         AlertDialog(
             onDismissRequest = { showCreateUserDialog = false },
             containerColor = A10SurfaceSlate,
-            title = { Text("Create Database User", color = A10TextPrimary) },
+            title = { Text("Create $targetLabel User", color = A10TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -1219,7 +1286,7 @@ fun DatabaseScreen(
                 Button(
                     onClick = {
                         showCreateUserDialog = false
-                        onCreateUser(newUsername, newUserHost, newUserPassword)
+                        onCreateUser(targetEngine, newUsername, newUserHost, newUserPassword)
                     }
                 ) { Text("Create User") }
             },
@@ -1236,7 +1303,7 @@ fun DatabaseScreen(
             title = { Text("Privileges for '${account.username}'@'${account.host}'", color = A10TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Target Database:", fontSize = 12.sp, color = A10TextSecondary)
+                    Text("Target Database ($targetLabel):", fontSize = 12.sp, color = A10TextSecondary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = grantDbName == "*",
@@ -1266,7 +1333,7 @@ fun DatabaseScreen(
                     onClick = {
                         val user = account
                         grantTargetUser = null
-                        onGrantPrivileges(user.username, user.host, grantDbName, grantPrivilege)
+                        onGrantPrivileges(targetEngine, user.username, user.host, grantDbName, grantPrivilege)
                     }
                 ) { Text("Grant") }
             },
@@ -1277,7 +1344,7 @@ fun DatabaseScreen(
                             onClick = {
                                 val user = account
                                 grantTargetUser = null
-                                onRevokePrivileges(user.username, user.host, grantDbName)
+                                onRevokePrivileges(targetEngine, user.username, user.host, grantDbName)
                             }
                         ) { Text("Revoke", color = A10WarningAmber) }
                     }
@@ -1291,7 +1358,7 @@ fun DatabaseScreen(
         AlertDialog(
             onDismissRequest = { pendingDropUser = null },
             containerColor = A10SurfaceSlate,
-            title = { Text("Delete DB User?", color = A10TextPrimary) },
+            title = { Text("Delete $targetLabel User?", color = A10TextPrimary) },
             text = {
                 Text(
                     "Remove user '${account.username}'@'${account.host}' and revoke all grants?",
@@ -1303,7 +1370,7 @@ fun DatabaseScreen(
                 Button(
                     onClick = {
                         pendingDropUser = null
-                        onDropUser(account.username, account.host)
+                        onDropUser(targetEngine, account.username, account.host)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = A10ErrorRed)
                 ) { Text("Delete User") }
@@ -1321,7 +1388,7 @@ fun DatabaseScreen(
             title = { Text("Restore SQL Backup?", color = A10TextPrimary) },
             text = {
                 Text(
-                    "Import '${file.name}' into MariaDB? Existing tables inside matching schemas may be overwritten.",
+                    "Import '${file.name}' into $targetLabel? Existing tables inside matching schemas may be overwritten.",
                     color = A10TextSecondary,
                     fontSize = 13.sp
                 )
@@ -1330,7 +1397,7 @@ fun DatabaseScreen(
                 Button(
                     onClick = {
                         pendingRestoreBackup = null
-                        onRestoreLocalBackup(file, restoreTargetDb)
+                        onRestoreLocalBackup(targetEngine, file, restoreTargetDb)
                     }
                 ) { Text("Restore Now") }
             },
@@ -1345,12 +1412,18 @@ fun DatabaseScreen(
             onDismissRequest = { pendingDeleteBackup = null },
             containerColor = A10SurfaceSlate,
             title = { Text("Delete Backup File?", color = A10TextPrimary) },
-            text = { Text("Delete '${file.name}' from backups/mariadb/?", color = A10TextSecondary, fontSize = 13.sp) },
+            text = {
+                Text(
+                    "Delete '${file.name}' from ${if (isMySqlTarget) "backups/mysql/" else "backups/mariadb/"}?",
+                    color = A10TextSecondary,
+                    fontSize = 13.sp
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
                         pendingDeleteBackup = null
-                        onDeleteLocalBackup(file)
+                        onDeleteLocalBackup(targetEngine, file)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = A10ErrorRed)
                 ) { Text("Delete") }
@@ -1424,6 +1497,163 @@ private fun MariaDbEngineCard(
                 text = "Storage: files/a10/database/mariadb/ (Isolated from MySQL)",
                 fontSize = 11.sp,
                 color = Color(0xFF93C5FD)
+            )
+            status.errorMessage?.let { err ->
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(err, fontSize = 12.sp, color = A10ErrorRed)
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = if (isRunning) onStop else onStart,
+                    enabled = if (isRunning) !isBusy else (status.isSupportedInCurrentBuild && !isBusy),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isRunning) A10ErrorRed else A10PrimaryBlue,
+                        contentColor = Color.White,
+                        disabledContainerColor = A10SurfaceElevated,
+                        disabledContentColor = A10TextSecondary
+                    ),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (isRunning) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(if (isRunning) "Stop" else if (status.isSupportedInCurrentBuild) "Start" else "Not Installed", fontSize = 12.sp)
+                }
+
+                OutlinedButton(
+                    onClick = onRestart,
+                    enabled = isRunning && !isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, A10SurfaceBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Restart", fontSize = 12.sp)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onConfigure,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, A10SurfaceBorder)
+                ) {
+                    Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Settings", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onChangeRootPassword,
+                    enabled = isRunning && !isBusy,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, A10SurfaceBorder)
+                ) {
+                    Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Root Password", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenMyCnf,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, A10SurfaceBorder)
+                ) {
+                    Text("Edit my.cnf", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onValidate,
+                    enabled = status.isSupportedInCurrentBuild && !isBusy,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, A10SurfaceBorder)
+                ) {
+                    Text("Validate", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onVerify,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, A10SurfaceBorder)
+                ) {
+                    Text("Verify", fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MySqlEngineCard(
+    status: EngineStatus,
+    settings: MySqlSettings,
+    isBusy: Boolean,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onRestart: () -> Unit,
+    onValidate: () -> Unit,
+    onVerify: () -> Unit,
+    onConfigure: () -> Unit,
+    onOpenMyCnf: () -> Unit,
+    onChangeRootPassword: () -> Unit
+) {
+    val isRunning = status.state == EngineState.RUNNING
+    Card(
+        colors = CardDefaults.cardColors(containerColor = A10SurfaceSlate),
+        border = BorderStroke(1.dp, A10SurfaceBorder),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(A10SurfaceElevated),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("My", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFF93C5FD))
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text("MySQL (Experimental)", style = MaterialTheme.typography.titleMedium, color = A10TextPrimary)
+                        Text(
+                            text = status.version?.let { "v$it • Experimental Bionic ARM64 Build" }
+                                ?: "MySQL 8.0 (Experimental) • Isolated from MariaDB",
+                            fontSize = 12.sp,
+                            color = A10TextSecondary
+                        )
+                    }
+                }
+                EngineStatusPill(state = status.state)
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Endpoint: ${settings.bindAddress}:${settings.port} • Buffer ${settings.innodbBufferPoolSizeMb}MB • Root Password: ${if (settings.hasRootPassword) "Set" else "Local Default"}",
+                fontSize = 12.sp,
+                color = A10TextSecondary
+            )
+            Text(
+                text = "Experimental Notice: Separate database/mysql/ storage & port ${settings.port} (never shares MariaDB data).",
+                fontSize = 11.sp,
+                color = A10WarningAmber
             )
             status.errorMessage?.let { err ->
                 Spacer(modifier = Modifier.height(6.dp))

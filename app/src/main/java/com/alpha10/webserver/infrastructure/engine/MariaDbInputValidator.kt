@@ -23,6 +23,13 @@ object MariaDbInputValidator {
         "mysql"
     )
 
+    val mysqlProtectedUsers: Set<String> = setOf(
+        "root",
+        "mysql.sys",
+        "mysql.session",
+        "mysql.infoschema"
+    )
+
     fun validateDatabaseName(raw: String): String {
         val clean = raw.trim()
         require(clean.isNotEmpty()) { "Database name cannot be empty" }
@@ -53,6 +60,14 @@ object MariaDbInputValidator {
         val clean = validateUsername(raw)
         require(clean.lowercase(Locale.US) !in protectedUsers) {
             "Protected system account '$clean' cannot be deleted"
+        }
+        return clean
+    }
+
+    fun validateMutableMySqlUsername(raw: String): String {
+        val clean = validateUsername(raw)
+        require(clean.lowercase(Locale.US) !in mysqlProtectedUsers) {
+            "Protected MySQL system account '$clean' cannot be deleted"
         }
         return clean
     }

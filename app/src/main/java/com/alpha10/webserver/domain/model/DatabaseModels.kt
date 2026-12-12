@@ -13,6 +13,19 @@ data class MariaDbSettings(
         get() = if (allowLan) "0.0.0.0" else "127.0.0.1"
 }
 
+data class MySqlSettings(
+    val port: Int = 3307,
+    val allowLan: Boolean = false,
+    val charset: String = "utf8mb4",
+    val collation: String = "utf8mb4_0900_ai_ci",
+    val innodbBufferPoolSizeMb: Int = 64,
+    val maxConnections: Int = 50,
+    val hasRootPassword: Boolean = false
+) {
+    val bindAddress: String
+        get() = if (allowLan) "0.0.0.0" else "127.0.0.1"
+}
+
 data class DatabaseSchemaInfo(
     val name: String,
     val tablesCount: Int = 0,

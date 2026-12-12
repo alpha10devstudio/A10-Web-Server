@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0] - Phase 05: MySQL (Experimental)
+### Added
+- Native Android NDK `arm64-v8a` cross-compilation pipeline (`mysql-build.yml`, `build-mysql-android.sh`, `android-build.yml`) for MySQL `8.0.40` Community Server (`liba10_mysqld.so`, `liba10_mysql.so`, `liba10_mysqldump.so`) with bundled offline `mysql-share` error messages (`english/errmsg.sys`) and two-stage host-tools cross-compile workflow.
+- `MySqlEngine`, `MySqlConfigGenerator`, and `MySqlSettings` with strict storage isolation under `files/a10/database/mysql/`, default localhost port `3307` (`127.0.0.1`), protected `chmod 0600` admin defaults file (`.a10_mysql_client.cnf`), Android-safe InnoDB configuration (`innodb_use_native_aio=0`, `innodb_flush_method=fsync`, `innodb_redo_log_capacity`), and MySQL 8.0 `ALTER USER` / `mysql.user` credential & privilege compatibility.
+- Full `MySQL (Experimental)` engine controls and dual-engine Databases, Users & Privileges, SQL Runner, `mysqldump` Backups, SAF `.sql` Export/Import, Error Logs, Diagnostics, Settings `my.cnf`, Console `--validate` & `mysql` log filters, and Foreground Service tracking across `ServerCoreManager`, `DatabaseScreen`, `DashboardScreen`, `SettingsScreen`, and `ConsoleScreen`.
+- Unit tests in `MySqlConfigGeneratorTest`.
+
 ## [0.4.0] - Phase 04: MariaDB Database
 ### Added
 - Native Android NDK `arm64-v8a` cross-compilation pipeline (`mariadb-build.yml`, `build-mariadb-android.sh`, `android-build.yml`) for MariaDB `10.11.10` (`liba10_mariadbd.so`, `liba10_mariadb.so`, `liba10_mariadb_dump.so`) with bundled offline `mariadb-share` assets (`errmsg.sys` and bootstrap system table SQL).

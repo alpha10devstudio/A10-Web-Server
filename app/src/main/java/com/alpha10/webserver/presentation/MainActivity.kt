@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +51,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +69,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.alpha10.webserver.A10Application
+import com.alpha10.webserver.R
 import com.alpha10.webserver.domain.model.EngineState
 import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.presentation.console.ConsoleScreen
@@ -162,9 +166,14 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
     val mariadbDatabases by viewModel.mariadbDatabases.collectAsStateWithLifecycle()
     val mariadbUsers by viewModel.mariadbUsers.collectAsStateWithLifecycle()
     val mariadbBackups by viewModel.mariadbBackups.collectAsStateWithLifecycle()
+    val mysqlSettings by viewModel.mysqlSettings.collectAsStateWithLifecycle()
+    val mysqlDatabases by viewModel.mysqlDatabases.collectAsStateWithLifecycle()
+    val mysqlUsers by viewModel.mysqlUsers.collectAsStateWithLifecycle()
+    val mysqlBackups by viewModel.mysqlBackups.collectAsStateWithLifecycle()
 
     var pendingSafUriForNewSite by remember { mutableStateOf<Uri?>(null) }
     var pendingRelinkSiteId by remember { mutableStateOf<String?>(null) }
+    var pendingSqlTargetEngine by remember { mutableStateOf(EngineType.MARIADB) }
     var pendingSqlTargetDb by remember { mutableStateOf<String?>(null) }
     var editingFilePath by remember { mutableStateOf<String?>(null) }
     var settingsInitialSection by remember { mutableStateOf("network") }
@@ -197,28 +206,46 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
     val sqlExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/sql")
     ) { uri ->
+        val targetEngine = pendingSqlTargetEngine
         val targetDb = pendingSqlTargetDb
         pendingSqlTargetDb = null
         if (uri != null) {
-            viewModel.exportMariaDbDumpUri(
-                databaseName = targetDb,
-                streamOpener = { dest -> context.contentResolver.openOutputStream(dest) },
-                uri = uri
-            )
+            if (targetEngine == EngineType.MYSQL) {
+                viewModel.exportMySqlDumpUri(
+                    databaseName = targetDb,
+                    streamOpener = { dest -> context.contentResolver.openOutputStream(dest) },
+                    uri = uri
+                )
+            } else {
+                viewModel.exportMariaDbDumpUri(
+                    databaseName = targetDb,
+                    streamOpener = { dest -> context.contentResolver.openOutputStream(dest) },
+                    uri = uri
+                )
+            }
         }
     }
 
     val sqlImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
+        val targetEngine = pendingSqlTargetEngine
         val targetDb = pendingSqlTargetDb
         pendingSqlTargetDb = null
         if (uri != null) {
-            viewModel.importMariaDbSqlUri(
-                databaseName = targetDb,
-                streamOpener = { src -> context.contentResolver.openInputStream(src) },
-                uri = uri
-            )
+            if (targetEngine == EngineType.MYSQL) {
+                viewModel.importMySqlSqlUri(
+                    databaseName = targetDb,
+                    streamOpener = { src -> context.contentResolver.openInputStream(src) },
+                    uri = uri
+                )
+            } else {
+                viewModel.importMariaDbSqlUri(
+                    databaseName = targetDb,
+                    streamOpener = { src -> context.contentResolver.openInputStream(src) },
+                    uri = uri
+                )
+            }
         }
     }
 
@@ -268,20 +295,14 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
+                        Image(
+                            painter = painterResource(id = R.drawable.a10_web_home_header_logo),
+                            contentDescription = "A10 Web Server Logo",
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(A10NavContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "A10",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = A10AccentBlue
-                            )
-                        }
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                        )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = buildAnnotatedString {
@@ -296,13 +317,6 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { showNotificationsDialog = true }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Notifications,
-                                contentDescription = "Recent Events",
-                                tint = A10TextSecondary
-                            )
-                        }
                         IconButton(onClick = viewModel::refresh, enabled = !uiState.isBusy) {
                             Icon(
                                 imageVector = Icons.Outlined.Refresh,
@@ -310,10 +324,10 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                                 tint = A10TextSecondary
                             )
                         }
-                        IconButton(onClick = { navigateTab(A10Tab.SETTINGS) }) {
+                        IconButton(onClick = { showNotificationsDialog = true }) {
                             Icon(
-                                imageVector = Icons.Outlined.Settings,
-                                contentDescription = "Settings",
+                                imageVector = Icons.Outlined.Notifications,
+                                contentDescription = "Recent Events",
                                 tint = A10TextSecondary
                             )
                         }
@@ -395,6 +409,7 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     lanAddresses = lanAddresses,
                     websiteCount = websites.size,
                     mariadbDatabasesCount = mariadbDatabases.count { !it.isSystemDatabase },
+                    mysqlDatabasesCount = mysqlDatabases.count { !it.isSystemDatabase },
                     activeWebsiteFolder = activeWebsiteFolder,
                     deviceMetrics = deviceMetrics,
                     onSelectWebEngine = viewModel::selectWebServerEngine,
@@ -551,6 +566,11 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     users = mariadbUsers,
                     backups = mariadbBackups,
                     mariaDbConfFile = viewModel.mariaDbConfFile,
+                    mysqlSettings = mysqlSettings,
+                    mysqlDatabases = mysqlDatabases,
+                    mysqlUsers = mysqlUsers,
+                    mysqlBackups = mysqlBackups,
+                    mySqlConfFile = viewModel.mySqlConfFile,
                     confirmDestructive = userSettings.confirmDestructiveActions,
                     uiState = uiState,
                     onStartMariaDb = viewModel::startMariaDb,
@@ -560,28 +580,74 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     onVerifyMariaDb = viewModel::verifyMariaDb,
                     onSaveMariaDbSettings = viewModel::updateMariaDbSettings,
                     onChangeRootPassword = viewModel::changeMariaDbRootPassword,
+                    onStartMySql = viewModel::startMySql,
+                    onStopMySql = viewModel::stopMySql,
+                    onRestartMySql = viewModel::restartMySql,
+                    onValidateMySql = viewModel::validateMySql,
+                    onVerifyMySql = viewModel::verifyMySql,
+                    onSaveMySqlSettings = viewModel::updateMySqlSettings,
+                    onChangeMySqlRootPassword = viewModel::changeMySqlRootPassword,
                     onOpenMyCnfEditor = { targetFile ->
                         editingFilePath = targetFile.absolutePath
                         navController.navigate("file_editor")
                     },
-                    onCreateDatabase = viewModel::createMariaDbDatabase,
-                    onDropDatabase = viewModel::dropMariaDbDatabase,
-                    onListTables = viewModel::listMariaDbTables,
-                    onCreateUser = viewModel::createMariaDbUser,
-                    onDropUser = viewModel::dropMariaDbUser,
-                    onGrantPrivileges = viewModel::grantMariaDbPrivileges,
-                    onRevokePrivileges = viewModel::revokeMariaDbPrivileges,
-                    onExecuteSql = viewModel::executeMariaDbSql,
-                    onReadErrorLog = viewModel::readMariaDbErrorLog,
-                    onCreateLocalBackup = viewModel::createLocalMariaDbBackup,
-                    onRestoreLocalBackup = viewModel::restoreLocalMariaDbBackup,
-                    onDeleteLocalBackup = viewModel::deleteLocalMariaDbBackup,
-                    onExportSqlDumpSaf = { dbName ->
+                    onCreateDatabase = { engine, name, charset, collation ->
+                        if (engine == EngineType.MYSQL) viewModel.createMySqlDatabase(name, charset, collation)
+                        else viewModel.createMariaDbDatabase(name, charset, collation)
+                    },
+                    onDropDatabase = { engine, name ->
+                        if (engine == EngineType.MYSQL) viewModel.dropMySqlDatabase(name)
+                        else viewModel.dropMariaDbDatabase(name)
+                    },
+                    onListTables = { engine, dbName ->
+                        if (engine == EngineType.MYSQL) viewModel.listMySqlTables(dbName)
+                        else viewModel.listMariaDbTables(dbName)
+                    },
+                    onCreateUser = { engine, username, host, password ->
+                        if (engine == EngineType.MYSQL) viewModel.createMySqlUser(username, host, password)
+                        else viewModel.createMariaDbUser(username, host, password)
+                    },
+                    onDropUser = { engine, username, host ->
+                        if (engine == EngineType.MYSQL) viewModel.dropMySqlUser(username, host)
+                        else viewModel.dropMariaDbUser(username, host)
+                    },
+                    onGrantPrivileges = { engine, username, host, dbName, privilege ->
+                        if (engine == EngineType.MYSQL) viewModel.grantMySqlPrivileges(username, host, dbName, privilege)
+                        else viewModel.grantMariaDbPrivileges(username, host, dbName, privilege)
+                    },
+                    onRevokePrivileges = { engine, username, host, dbName ->
+                        if (engine == EngineType.MYSQL) viewModel.revokeMySqlPrivileges(username, host, dbName)
+                        else viewModel.revokeMariaDbPrivileges(username, host, dbName)
+                    },
+                    onExecuteSql = { engine, sql, dbName ->
+                        if (engine == EngineType.MYSQL) viewModel.executeMySqlSql(sql, dbName)
+                        else viewModel.executeMariaDbSql(sql, dbName)
+                    },
+                    onReadErrorLog = { engine ->
+                        if (engine == EngineType.MYSQL) viewModel.readMySqlErrorLog()
+                        else viewModel.readMariaDbErrorLog()
+                    },
+                    onCreateLocalBackup = { engine, dbName ->
+                        if (engine == EngineType.MYSQL) viewModel.createLocalMySqlBackup(dbName)
+                        else viewModel.createLocalMariaDbBackup(dbName)
+                    },
+                    onRestoreLocalBackup = { engine, file, dbName ->
+                        if (engine == EngineType.MYSQL) viewModel.restoreLocalMySqlBackup(file, dbName)
+                        else viewModel.restoreLocalMariaDbBackup(file, dbName)
+                    },
+                    onDeleteLocalBackup = { engine, file ->
+                        if (engine == EngineType.MYSQL) viewModel.deleteLocalMySqlBackup(file)
+                        else viewModel.deleteLocalMariaDbBackup(file)
+                    },
+                    onExportSqlDumpSaf = { engine, dbName ->
+                        pendingSqlTargetEngine = engine
                         pendingSqlTargetDb = dbName
-                        val suggested = "${dbName ?: "all_databases"}_backup.sql"
+                        val prefix = if (engine == EngineType.MYSQL) "mysql_" else ""
+                        val suggested = "${prefix}${dbName ?: "all_databases"}_backup.sql"
                         sqlExportLauncher.launch(suggested)
                     },
-                    onImportSqlSaf = { dbName ->
+                    onImportSqlSaf = { engine, dbName ->
+                        pendingSqlTargetEngine = engine
                         pendingSqlTargetDb = dbName
                         sqlImportLauncher.launch(arrayOf("application/sql", "text/plain", "application/octet-stream"))
                     },
@@ -605,9 +671,11 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     onValidateNginx = viewModel::validateNginx,
                     onValidateApache = viewModel::validateApache,
                     onValidateMariaDb = viewModel::validateMariaDb,
+                    onValidateMySql = viewModel::validateMySql,
                     onVerifyNginx = viewModel::installOrVerifyNginx,
                     onVerifyApache = viewModel::verifyApacheRuntime,
                     onVerifyMariaDb = viewModel::verifyMariaDb,
+                    onVerifyMySql = viewModel::verifyMySql,
                     onRunPhpCli = viewModel::runPhpCliCommand,
                     onRunDiagnostics = viewModel::runDiagnostics,
                     onRefreshStatuses = viewModel::refresh,
@@ -621,6 +689,7 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                 val phpFpmStatus = statuses[EngineType.PHP_FPM]
                 val apacheStatus = statuses[EngineType.APACHE]
                 val mariadbStatus = statuses[EngineType.MARIADB]
+                val mysqlStatus = statuses[EngineType.MYSQL]
                 SettingsScreen(
                     userSettings = userSettings,
                     activeWebEngine = activeWebEngine,
@@ -629,6 +698,8 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     apacheSslReady = apacheSslReady,
                     mariadbStatus = mariadbStatus,
                     mariadbSettings = mariadbSettings,
+                    mysqlStatus = mysqlStatus,
+                    mysqlSettings = mysqlSettings,
                     phpIniSettings = phpIniSettings,
                     phpCliState = phpCliStatus?.state ?: EngineState.NOT_INSTALLED,
                     phpFpmState = phpFpmStatus?.state ?: EngineState.NOT_INSTALLED,
@@ -644,6 +715,7 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     onSaveApacheSettings = viewModel::updateApacheSettings,
                     onGenerateApacheSslCert = viewModel::generateApacheSelfSignedCert,
                     onSaveMariaDbSettings = viewModel::updateMariaDbSettings,
+                    onSaveMySqlSettings = viewModel::updateMySqlSettings,
                     onSavePhpIniSettings = viewModel::updatePhpIniSettings,
                     onUpdateAppearance = viewModel::updateAppearance,
                     onUpdateSecurityAndLogging = viewModel::updateSecurityAndLogging,
@@ -651,6 +723,7 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     onVerifyApache = viewModel::verifyApacheRuntime,
                     onVerifyPhp = viewModel::verifyPhpRuntimes,
                     onVerifyMariaDb = viewModel::verifyMariaDb,
+                    onVerifyMySql = viewModel::verifyMySql,
                     onImportOfflinePackage = openZipPicker,
                     onExportBackupZip = {
                         backupCreateLauncher.launch("a10-webserver-backup.zip")

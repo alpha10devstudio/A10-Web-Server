@@ -48,14 +48,23 @@ class A10ServerForegroundService : Service() {
         ).firstOrNull { statuses[it]?.state == EngineState.RUNNING }
         val mariaDbRunning = statuses[com.alpha10.webserver.domain.model.EngineType.MARIADB]?.state == EngineState.RUNNING
         val mariaDbPort = coreManager.mariadbSettings.value.port
+        val mysqlRunning = statuses[com.alpha10.webserver.domain.model.EngineType.MYSQL]?.state == EngineState.RUNNING
+        val mysqlPort = coreManager.mysqlSettings.value.port
         val runningCount = statuses.values.count { it.state == EngineState.RUNNING }
         val port = coreManager.nginxPort.value
         val notification = buildNotification(
             contentText = when {
-                runningWebEngine != null && mariaDbRunning ->
-                    "${runningWebEngine.displayName} (:$port) & MariaDB (:$mariaDbPort) running"
+                runningWebEngine != null && (mariaDbRunning || mysqlRunning) -> {
+                    val dbs = buildList {
+                        if (mariaDbRunning) add("MariaDB :$mariaDbPort")
+                        if (mysqlRunning) add("MySQL :$mysqlPort")
+                    }.joinToString(" & ")
+                    "${runningWebEngine.displayName} (:$port) & $dbs running"
+                }
                 runningWebEngine != null -> "${runningWebEngine.displayName} running on http://127.0.0.1:$port"
+                mariaDbRunning && mysqlRunning -> "MariaDB (:$mariaDbPort) & MySQL (:$mysqlPort) running"
                 mariaDbRunning -> "MariaDB running on 127.0.0.1:$mariaDbPort"
+                mysqlRunning -> "MySQL (Exp.) running on 127.0.0.1:$mysqlPort"
                 runningCount > 0 -> "${activeEngine.displayName} stack active ($runningCount running)"
                 else -> "A10 Server Supervisor active"
             }

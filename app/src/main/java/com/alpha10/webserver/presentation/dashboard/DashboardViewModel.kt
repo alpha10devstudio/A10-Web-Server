@@ -19,6 +19,7 @@ import com.alpha10.webserver.domain.model.LocalFileEntry
 import com.alpha10.webserver.domain.model.LocalWebsite
 import com.alpha10.webserver.domain.model.LogEntry
 import com.alpha10.webserver.domain.model.MariaDbSettings
+import com.alpha10.webserver.domain.model.MySqlSettings
 import com.alpha10.webserver.domain.model.PhpIniSettings
 import com.alpha10.webserver.domain.model.SqlExecutionResult
 import com.alpha10.webserver.infrastructure.nativebridge.NativeProcessSupervisor
@@ -61,6 +62,10 @@ class DashboardViewModel(
     val mariadbDatabases: StateFlow<List<DatabaseSchemaInfo>> = coreManager.mariadbDatabases
     val mariadbUsers: StateFlow<List<DatabaseUserInfo>> = coreManager.mariadbUsers
     val mariadbBackups: StateFlow<List<File>> = coreManager.mariadbBackups
+    val mysqlSettings: StateFlow<MySqlSettings> = coreManager.mysqlSettings
+    val mysqlDatabases: StateFlow<List<DatabaseSchemaInfo>> = coreManager.mysqlDatabases
+    val mysqlUsers: StateFlow<List<DatabaseUserInfo>> = coreManager.mysqlUsers
+    val mysqlBackups: StateFlow<List<File>> = coreManager.mysqlBackups
 
     private val _uiState = MutableStateFlow(DashboardUiState())
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -82,6 +87,9 @@ class DashboardViewModel(
 
     val mariaDbConfFile: File
         get() = coreManager.getMariaDbConfFile()
+
+    val mySqlConfFile: File
+        get() = coreManager.getMySqlConfFile()
 
     fun getWebsiteVhostFile(folderName: String): File = coreManager.getWebsiteVhostFile(folderName)
 
@@ -301,6 +309,161 @@ class DashboardViewModel(
                     DashboardUiState(
                         isBusy = false,
                         bannerMessage = err.message ?: "SQL import failed",
+                        isBannerError = true
+                    )
+                }
+            )
+        }
+    }
+
+    fun startMySql() = launchAction("MySQL (Experimental) started") {
+        coreManager.startMySql()
+    }
+
+    fun stopMySql() = launchAction("MySQL stopped") {
+        coreManager.stopMySql()
+    }
+
+    fun restartMySql() = launchAction("MySQL restarted") {
+        coreManager.restartMySql()
+    }
+
+    fun validateMySql() = launchAction("MySQL my.cnf validation passed") {
+        coreManager.validateMySqlConfig()
+    }
+
+    fun verifyMySql() = launchAction("MySQL 8.0 (Experimental) runtime verified") {
+        coreManager.verifyMySqlRuntime()
+    }
+
+    fun updateMySqlSettings(settings: MySqlSettings) = launchAction("Saved & applied MySQL my.cnf") {
+        coreManager.updateMySqlSettings(settings)
+    }
+
+    fun changeMySqlRootPassword(newPassword: String) = launchAction("Updated MySQL root password") {
+        coreManager.changeMySqlRootPassword(newPassword)
+    }
+
+    fun createMySqlDatabase(name: String, charset: String, collation: String) =
+        launchAction("Created MySQL database '$name'") {
+            coreManager.createMySqlDatabase(name, charset, collation)
+        }
+
+    fun dropMySqlDatabase(name: String) = launchAction("Dropped MySQL database '$name'") {
+        coreManager.dropMySqlDatabase(name)
+    }
+
+    suspend fun listMySqlTables(databaseName: String): Result<List<String>> =
+        coreManager.listMySqlTables(databaseName)
+
+    fun createMySqlUser(username: String, host: String, password: String) =
+        launchAction("Created MySQL user '$username'@'$host'") {
+            coreManager.createMySqlUser(username, host, password)
+        }
+
+    fun dropMySqlUser(username: String, host: String) =
+        launchAction("Removed MySQL user '$username'@'$host'") {
+            coreManager.dropMySqlUser(username, host)
+        }
+
+    fun grantMySqlPrivileges(
+        username: String,
+        host: String,
+        databaseName: String,
+        privilege: DatabasePrivilege
+    ) = launchAction("Granted MySQL privileges to '$username'@'$host'") {
+        coreManager.grantMySqlPrivileges(username, host, databaseName, privilege)
+    }
+
+    fun revokeMySqlPrivileges(username: String, host: String, databaseName: String) =
+        launchAction("Revoked MySQL privileges from '$username'@'$host'") {
+            coreManager.revokeMySqlPrivileges(username, host, databaseName)
+        }
+
+    suspend fun executeMySqlSql(sql: String, databaseName: String?): Result<SqlExecutionResult> =
+        coreManager.executeMySqlSql(sql, databaseName)
+
+    suspend fun readMySqlErrorLog(): String = coreManager.readMySqlErrorLog()
+
+    fun createLocalMySqlBackup(databaseName: String?) = launchAction("Created local MySQL SQL dump backup") {
+        coreManager.createLocalMySqlBackup(databaseName).map { }
+    }
+
+    fun restoreLocalMySqlBackup(backupFile: File, databaseName: String?) =
+        launchAction("Restored MySQL backup ${backupFile.name}") {
+            coreManager.restoreLocalMySqlBackup(backupFile, databaseName)
+        }
+
+    fun deleteLocalMySqlBackup(backupFile: File) =
+        launchAction("Deleted MySQL backup ${backupFile.name}") {
+            coreManager.deleteLocalMySqlBackup(backupFile)
+        }
+
+    fun exportMySqlDumpUri(
+        databaseName: String?,
+        streamOpener: (Uri) -> OutputStream?,
+        uri: Uri
+    ) {
+        viewModelScope.launch {
+            _uiState.value = DashboardUiState(isBusy = true)
+            val stream = streamOpener(uri)
+            if (stream == null) {
+                _uiState.value = DashboardUiState(
+                    isBusy = false,
+                    bannerMessage = "Unable to open SQL export destination",
+                    isBannerError = true
+                )
+                return@launch
+            }
+            val result = stream.use { coreManager.exportMySqlDumpToStream(databaseName, it) }
+            _uiState.value = result.fold(
+                onSuccess = { bytes ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = "Exported MySQL SQL dump ($bytes bytes)",
+                        isBannerError = false
+                    )
+                },
+                onFailure = { err ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = err.message ?: "MySQL SQL export failed",
+                        isBannerError = true
+                    )
+                }
+            )
+        }
+    }
+
+    fun importMySqlSqlUri(
+        databaseName: String?,
+        streamOpener: (Uri) -> InputStream?,
+        uri: Uri
+    ) {
+        viewModelScope.launch {
+            _uiState.value = DashboardUiState(isBusy = true)
+            val stream = streamOpener(uri)
+            if (stream == null) {
+                _uiState.value = DashboardUiState(
+                    isBusy = false,
+                    bannerMessage = "Unable to open selected .sql file",
+                    isBannerError = true
+                )
+                return@launch
+            }
+            val result = stream.use { coreManager.importMySqlSqlFromStream(it, databaseName) }
+            _uiState.value = result.fold(
+                onSuccess = {
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = "Imported MySQL script${databaseName?.let { " into '$it'" } ?: ""}",
+                        isBannerError = false
+                    )
+                },
+                onFailure = { err ->
+                    DashboardUiState(
+                        isBusy = false,
+                        bannerMessage = err.message ?: "MySQL SQL import failed",
                         isBannerError = true
                     )
                 }
