@@ -364,6 +364,16 @@ if ma_global.exists():
             + "\n#endif"
         )
         ma_global.write_text(text.replace(target, replacement, 1))
+
+# Bundled GNU readline histlib.h omits && !defined(__STDC__) before extern char *strchr ();
+# which conflicts with Android Bionic <string.h>'s Clang overloadable strchr() declarations.
+histlib_h = src / "extra" / "readline" / "histlib.h"
+if histlib_h.exists():
+    text = histlib_h.read_text()
+    old_strchr = "#  ifndef strchr\nextern char *strchr ();\n#  endif"
+    if old_strchr in text:
+        new_strchr = "#  if !defined (strchr) && !defined (__STDC__)\nextern char *strchr ();\n#  endif"
+        histlib_h.write_text(text.replace(old_strchr, new_strchr, 1))
 PYEOF
 
 # 7. Stage 1: Build native host import_executables (comp_err, comp_sql, gen_lex_hash, etc.)
