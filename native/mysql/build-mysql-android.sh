@@ -486,6 +486,32 @@ if rpc_cmake.exists():
             + "  ENDIF()\n"
         )
         rpc_cmake.write_text(text.replace(old_fn, guard, 1))
+
+# 12. Clang 16+ (NDK r26) decouples AArch64 +aes from +crypto; vmull_p64 requires +aes
+crc32_cc = src / "storage" / "innobase" / "ut" / "crc32.cc"
+if crc32_cc.exists():
+    text = crc32_cc.read_text()
+    old_poly = 'MY_ATTRIBUTE((target("+crypto")))'
+    old_flat = 'MY_ATTRIBUTE((target("+crc+crypto"), flatten))'
+    new_poly = (
+        "#ifdef __clang__\n"
+        'MY_ATTRIBUTE((target("+crypto+aes")))\n'
+        "#else\n"
+        'MY_ATTRIBUTE((target("+crypto")))\n'
+        "#endif"
+    )
+    new_flat = (
+        "#ifdef __clang__\n"
+        'MY_ATTRIBUTE((target("+crc+crypto+aes"), flatten))\n'
+        "#else\n"
+        'MY_ATTRIBUTE((target("+crc+crypto"), flatten))\n'
+        "#endif"
+    )
+    if old_poly in text and 'target("+crypto+aes")' not in text:
+        text = text.replace(old_poly, new_poly, 1)
+    if old_flat in text and 'target("+crc+crypto+aes")' not in text:
+        text = text.replace(old_flat, new_flat, 1)
+    crc32_cc.write_text(text)
 PYEOF
 
 # 5. Stage 1: Build host helper executables for cross-compilation
