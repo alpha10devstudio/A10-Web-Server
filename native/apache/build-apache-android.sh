@@ -13,8 +13,93 @@ SRC_DIR="${WORK_DIR}/src"
 STAGE_DIR="${WORK_DIR}/stage"
 OUT_DIR="${REPO_ROOT}/native/out/arm64-v8a"
 
-mkdir -p "${SRC_DIR}" "${STAGE_DIR}" "${OUT_DIR}"
+mkdir -p "${WORK_DIR}" "${SRC_DIR}" "${STAGE_DIR}" "${OUT_DIR}"
+BUILD_LOG="${WORK_DIR}/build.log"
+: > "${BUILD_LOG}"
 
+print_build_error_summary() {
+  local component="$1"
+  local log_file="$2"
+  local exit_code="$3"
+  python3 - "$component" "$log_file" "$exit_code" <<'PYEOF'
+import os
+import pathlib
+import re
+import sys
+
+component, log_path, exit_code = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
+lines = log_path.read_text(errors="replace").splitlines() if log_path.exists() else []
+
+err_re = re.compile(
+    r"(?:^|\s)(?:fatal\s+)?error:|"
+    r"^CMake Error|"
+    r"^configure:\s*error:|"
+    r"^ld(?:\.lld)?:\s*error:|"
+    r"undefined symbol:|"
+    r"undefined reference to|"
+    r"cannot find -l|"
+    r"No rule to make target|"
+    r"^FAILED:|"
+    r"^ERROR:|"
+    r"Traceback \(most recent call last\):|"
+    r"^curl:\s*\(\d+\)",
+    re.IGNORECASE,
+)
+
+hit_indices = [i for i, ln in enumerate(lines) if err_re.search(ln)]
+windows = []
+for idx in hit_indices:
+    start = max(0, idx - 4)
+    end = min(len(lines), idx + 6)
+    if windows and start <= windows[-1][1] + 1:
+        windows[-1] = (windows[-1][0], max(windows[-1][1], end))
+    else:
+        windows.append((start, end))
+
+selected = windows[:6] + (windows[-2:] if len(windows) > 8 else windows[6:])
+first_err = lines[hit_indices[0]].strip() if hit_indices else (lines[-1].strip() if lines else f"Exited with code {exit_code}")
+
+summary_lines = [
+    "",
+    "========================================================================",
+    f"[ERROR SUMMARY] {component} build failed (exit code: {exit_code})",
+    f"Primary error: {first_err}",
+    "------------------------------------------------------------------------",
+]
+if selected:
+    summary_lines.append("Key error blocks (root cause first):")
+    for bi, (s, e) in enumerate(selected, 1):
+        if bi > 1:
+            summary_lines.append("------------------------------------------------------------------------")
+        summary_lines.extend(lines[s:e])
+    if len(windows) > len(selected):
+        summary_lines.append(f"... ({len(windows) - len(selected)} additional error block(s) omitted; full log: {log_path})")
+else:
+    summary_lines.append("Last 40 lines of build output:")
+    summary_lines.extend(lines[-40:])
+summary_lines.append("========================================================================")
+
+sys.stderr.write("\n".join(summary_lines) + "\n")
+sys.stderr.flush()
+
+if os.environ.get("GITHUB_ACTIONS") == "true":
+    clean_msg = re.sub(r"[\r\n]+", " ", first_err)[:400].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    sys.stderr.write(f"::error title={component} build failed (exit {exit_code})::{clean_msg}\n")
+    sys.stderr.flush()
+
+step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+if step_summary:
+    try:
+        with open(step_summary, "a", encoding="utf-8") as fh:
+            fh.write(f"### {component} Build Failed (exit code {exit_code})\n\n```text\n")
+            fh.write("\n".join(summary_lines[4:-1]))
+            fh.write("\n```\n\n")
+    except OSError:
+        pass
+PYEOF
+}
+
+build_main() {
 NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 if [[ -z "${NDK_HOME}" && -n "${ANDROID_HOME:-}" ]]; then
   NDK_HOME="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)"
@@ -447,3 +532,17 @@ fi
 
 popd >/dev/null
 echo "SUCCESS: Built Apache httpd ${APACHE_VERSION} binary in ${OUT_DIR}/liba10_apache.so"
+}
+
+set +e
+(
+  set -euo pipefail
+  build_main "$@"
+) 2>&1 | tee -a "${BUILD_LOG}"
+BUILD_RC="${PIPESTATUS[0]}"
+set -e
+
+if [[ "${BUILD_RC}" -ne 0 ]]; then
+  print_build_error_summary "Apache ${APACHE_VERSION}" "${BUILD_LOG}" "${BUILD_RC}"
+  exit "${BUILD_RC}"
+fi

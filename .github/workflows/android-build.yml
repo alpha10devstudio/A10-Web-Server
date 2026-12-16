@@ -211,6 +211,7 @@ jobs:
 
   build-native-mariadb:
     name: Build Native MariaDB 10.11 (arm64-v8a)
+    needs: [ build-native-mysql ]
     runs-on: ubuntu-22.04
     env:
       NDK_VERSION: 26.3.11579264
@@ -437,10 +438,60 @@ jobs:
           gradle-version: '8.7'
 
       - name: Run Unit Tests & Android Lint
-        run: gradle testDebugUnitTest lintDebug --no-daemon
+        run: |
+          set -o pipefail
+          LOG_FILE="${RUNNER_TEMP}/gradle-test-lint.log"
+          if ! gradle testDebugUnitTest lintDebug --no-daemon --console=plain 2>&1 | tee "$LOG_FILE"; then
+            RC=${PIPESTATUS[0]}
+            python3 - "$LOG_FILE" "$RC" <<'PYEOF'
+          import os, pathlib, re, sys, xml.etree.ElementTree as ET
+          log_path, rc = pathlib.Path(sys.argv[1]), sys.argv[2]
+          lines = log_path.read_text(errors="replace").splitlines() if log_path.exists() else []
+          err_re = re.compile(r"^(?:e:|FAILURE:|> Task .* FAILED|.*(?:fatal )?error:|Exception:|AssertionError)", re.IGNORECASE)
+          hits = [i for i, l in enumerate(lines) if err_re.search(l)]
+          sys.stderr.write("\n========================================================================\n")
+          sys.stderr.write(f"[ERROR SUMMARY] Gradle testDebugUnitTest/lintDebug failed (exit code: {rc})\n")
+          sys.stderr.write("------------------------------------------------------------------------\n")
+          for i in hits[:20]:
+              for ln in lines[max(0, i-2):min(len(lines), i+4)]:
+                  sys.stderr.write(ln + "\n")
+              sys.stderr.write("------------------------------------------------------------------------\n")
+          lint_xml = pathlib.Path("app/build/reports/lint-results-debug.xml")
+          if lint_xml.exists():
+              try:
+                  root = ET.fromstring(lint_xml.read_text(errors="replace"))
+                  for issue in root.findall(".//issue[@severity='Error']")[:15]:
+                      loc = issue.find("location")
+                      loc_str = f"{loc.attrib.get('file','')}:{loc.attrib.get('line','')}" if loc is not None else ""
+                      sys.stderr.write(f"LINT ERROR [{issue.attrib.get('id','')}] {loc_str} - {issue.attrib.get('message','')}\n")
+              except Exception:
+                  pass
+          if not hits:
+              sys.stderr.write("\n".join(lines[-40:]) + "\n")
+          sys.stderr.write("========================================================================\n")
+          first_err = lines[hits[0]].strip() if hits else f"Gradle test/lint failed (exit {rc})"
+          print(f"::error title=Gradle Test/Lint Failed::{first_err[:350]}", file=sys.stderr)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(f"### Gradle Test/Lint Failed (exit {rc})\n\n```text\n{first_err}\n```\n\n")
+          PYEOF
+            exit "$RC"
+          fi
 
       - name: Assemble Debug APK
-        run: gradle assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+          LOG_FILE="${RUNNER_TEMP}/gradle-debug.log"
+          if ! gradle assembleDebug --no-daemon --console=plain 2>&1 | tee "$LOG_FILE"; then
+            RC=${PIPESTATUS[0]}
+            echo "========================================================================" >&2
+            echo "[ERROR SUMMARY] Gradle assembleDebug failed (exit code: ${RC})" >&2
+            echo "------------------------------------------------------------------------" >&2
+            grep -nE "^(e:|FAILURE:|> Task .* FAILED)|error:" "$LOG_FILE" | head -n 40 >&2 || tail -n 40 "$LOG_FILE" >&2
+            echo "========================================================================" >&2
+            exit "$RC"
+          fi
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
@@ -475,7 +526,17 @@ jobs:
           KEYSTORE_TMP="${RUNNER_TEMP}/a10-release.keystore"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_TMP"
           test -s "$KEYSTORE_TMP"
-          A10_RELEASE_KEYSTORE="$KEYSTORE_TMP" gradle assembleRelease --no-daemon
+          set -o pipefail
+          LOG_FILE="${RUNNER_TEMP}/gradle-release.log"
+          if ! A10_RELEASE_KEYSTORE="$KEYSTORE_TMP" gradle assembleRelease --no-daemon --console=plain 2>&1 | tee "$LOG_FILE"; then
+            RC=${PIPESTATUS[0]}
+            echo "========================================================================" >&2
+            echo "[ERROR SUMMARY] Gradle assembleRelease failed (exit code: ${RC})" >&2
+            echo "------------------------------------------------------------------------" >&2
+            grep -nE "^(e:|FAILURE:|> Task .* FAILED)|error:" "$LOG_FILE" | head -n 40 >&2 || tail -n 40 "$LOG_FILE" >&2
+            echo "========================================================================" >&2
+            exit "$RC"
+          fi
           test -f app/build/outputs/apk/release/app-release.apk
           "${ANDROID_HOME}/build-tools/34.0.0/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
 

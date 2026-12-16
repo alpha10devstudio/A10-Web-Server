@@ -13,8 +13,101 @@ TARGET_BUILD_DIR="${WORK_DIR}/target-build"
 OUT_DIR="${REPO_ROOT}/native/out/arm64-v8a"
 OUT_SHARE_DIR="${REPO_ROOT}/native/out/mariadb-share"
 
-mkdir -p "${SRC_DIR}" "${STAGE_DIR}" "${OUT_DIR}" "${OUT_SHARE_DIR}/english"
+mkdir -p "${WORK_DIR}" "${SRC_DIR}" "${STAGE_DIR}" "${OUT_DIR}" "${OUT_SHARE_DIR}/english"
+BUILD_LOG="${WORK_DIR}/build.log"
+: > "${BUILD_LOG}"
 
+print_build_error_summary() {
+  local component="$1"
+  local log_file="$2"
+  local exit_code="$3"
+  python3 - "$component" "$log_file" "$exit_code" <<'PYEOF'
+import os
+import pathlib
+import re
+import sys
+
+component, log_path, exit_code = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
+lines = log_path.read_text(errors="replace").splitlines() if log_path.exists() else []
+
+err_re = re.compile(
+    r"(?:^|\s)(?:fatal\s+)?error:|"
+    r"^CMake Error|"
+    r"^CMake Generate step failed|"
+    r"^Configuring incomplete, errors occurred!|"
+    r"^configure:\s*error:|"
+    r"^ld(?:\.lld)?:\s*error:|"
+    r"undefined symbol:|"
+    r"undefined reference to|"
+    r"cannot find -l|"
+    r"No rule to make target|"
+    r"^FAILED:|"
+    r"^ERROR:|"
+    r"Traceback \(most recent call last\):|"
+    r"^curl:\s*\(\d+\)",
+    re.IGNORECASE,
+)
+
+hit_indices = [i for i, ln in enumerate(lines) if err_re.search(ln)]
+windows = []
+for idx in hit_indices:
+    start = max(0, idx - 4)
+    end = min(len(lines), idx + 6)
+    if windows and start <= windows[-1][1] + 1:
+        windows[-1] = (windows[-1][0], max(windows[-1][1], end))
+    else:
+        windows.append((start, end))
+
+selected = windows[:6] + (windows[-2:] if len(windows) > 8 else windows[6:])
+first_err = lines[hit_indices[0]].strip() if hit_indices else (lines[-1].strip() if lines else f"Exited with code {exit_code}")
+
+summary_lines = []
+summary_lines.append("")
+summary_lines.append("========================================================================")
+summary_lines.append(f"[ERROR SUMMARY] {component} build failed (exit code: {exit_code})")
+summary_lines.append(f"Primary error: {first_err}")
+summary_lines.append("------------------------------------------------------------------------")
+if selected:
+    summary_lines.append("Key error blocks (root cause first):")
+    for bi, (s, e) in enumerate(selected, 1):
+        if bi > 1:
+            summary_lines.append("------------------------------------------------------------------------")
+        summary_lines.extend(lines[s:e])
+    if len(windows) > len(selected):
+        summary_lines.append(f"... ({len(windows) - len(selected)} additional error block(s) omitted; full log: {log_path})")
+else:
+    summary_lines.append("Last 40 lines of build output:")
+    summary_lines.extend(lines[-40:])
+summary_lines.append("========================================================================")
+
+output = "\n".join(summary_lines)
+sys.stderr.write(output + "\n")
+sys.stderr.flush()
+
+if os.environ.get("GITHUB_ACTIONS") == "true":
+    clean_msg = re.sub(r"[\r\n]+", " ", first_err)[:400]
+    clean_msg = clean_msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    sys.stderr.write(f"::error title={component} build failed (exit {exit_code})::{clean_msg}\n")
+    sys.stderr.flush()
+
+step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+if step_summary:
+    try:
+        with open(step_summary, "a", encoding="utf-8") as fh:
+            fh.write(f"### {component} Build Failed (exit code {exit_code})\n\n```text\n")
+            fh.write("\n".join(summary_lines[4:-1]))
+            fh.write("\n```\n\n")
+    except OSError:
+        pass
+PYEOF
+}
+
+MAKE_SYNC_ARGS=()
+if make --version 2>/dev/null | grep -qE "GNU Make [4-9]\."; then
+  MAKE_SYNC_ARGS=(-- -Otarget)
+fi
+
+build_main() {
 NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 if [[ -z "${NDK_HOME}" && -n "${ANDROID_HOME:-}" ]]; then
   NDK_HOME="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)"
@@ -182,13 +275,15 @@ if [[ ! -f "${STAGE_DIR}/lib/libncurses.a" ]]; then
       --without-tests \
       --without-debug \
       --disable-stripping \
+      --enable-overwrite \
       --enable-termcap
   make -j"${CPUS}"
   make install
-  if [[ -f "${STAGE_DIR}/lib/libncurses.a" && ! -f "${STAGE_DIR}/lib/libtinfo.a" ]]; then
-    ln -sf libncurses.a "${STAGE_DIR}/lib/libtinfo.a"
-  fi
   popd >/dev/null
+fi
+if [[ -f "${STAGE_DIR}/lib/libncurses.a" ]]; then
+  ln -sf libncurses.a "${STAGE_DIR}/lib/libtinfo.a"
+  ln -sf libncurses.a "${STAGE_DIR}/lib/libcurses.a"
 fi
 
 # 6. Extract MariaDB source
@@ -198,10 +293,11 @@ echo "=== Extracting MariaDB ${MARIADB_VERSION} ==="
 tar -xzf "${SRC_DIR}/mariadb-${MARIADB_VERSION}.tar.gz" -C "${WORK_DIR}"
 
 # Patch MariaDB CMake/source safely for Android Bionic API 26 cross-compilation
-python3 - <<PYEOF
+MARIADB_SRC="${MARIADB_SRC}" python3 - <<'PYEOF'
+import os
 import pathlib
 
-src = pathlib.Path("${MARIADB_SRC}")
+src = pathlib.Path(os.environ["MARIADB_SRC"])
 
 # Remove unsupported POSIX -lpthread / -lrt / -lcrypt checks from top-level configure if needed
 # and ensure Android is recognized without breaking glibc checks
@@ -210,11 +306,40 @@ android_cmake = os_cmake_dir / "Android.cmake"
 if os_cmake_dir.is_dir() and not android_cmake.exists():
     android_cmake.write_text(
         "# Android NDK Bionic compatibility rules for A10 Web Server\n"
-        "ADD_DEFINITIONS(-D_GNU_SOURCE -DMYSQL_ANDROID_BUILD)\n"
+        "SET(_GNU_SOURCE 1)\n"
+        "SET(_FILE_OFFSET_BITS 64)\n"
+        "ADD_DEFINITIONS(-D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -DMYSQL_ANDROID_BUILD)\n"
         "SET(LIBPTHREAD \"\")\n"
         "SET(LIBRT \"\")\n"
         "SET(LIBCRYPT \"\")\n"
+        "SET(LIBNSL \"\")\n"
+        "SET(LIBEXECINFO \"\")\n"
     )
+
+# Android Bionic lacks getpass(), exposing #ifndef HAVE_GETPASS in mysys/get_password.c
+# which uses iscntrl() and isspace() without including <ctype.h> (fatal in Clang 17)
+get_pw = src / "mysys" / "get_password.c"
+if get_pw.exists():
+    text = get_pw.read_text()
+    if "<ctype.h>" not in text:
+        text = text.replace("#include <m_ctype.h>\n", "#include <m_ctype.h>\n#include <ctype.h>\n", 1)
+        get_pw.write_text(text)
+
+# Android Bionic <sys/types.h> defines uint (triggering HAVE_UINT) but omits ushort,
+# causing my_global.h to skip typedef unsigned short ushort;
+my_global = src / "include" / "my_global.h"
+if my_global.exists():
+    text = my_global.read_text()
+    target = "typedef unsigned short ushort;\n#endif"
+    if target in text and "defined(__ANDROID__) && !defined(HAVE_USHORT)" not in text:
+        replacement = (
+            target
+            + "\n\n#if defined(__ANDROID__) && !defined(HAVE_USHORT)"
+            + "\n#define HAVE_USHORT"
+            + "\ntypedef unsigned short ushort;"
+            + "\n#endif"
+        )
+        my_global.write_text(text.replace(target, replacement, 1))
 PYEOF
 
 # 7. Stage 1: Build native host import_executables (comp_err, comp_sql, gen_lex_hash, etc.)
@@ -245,7 +370,7 @@ cmake -S "${MARIADB_SRC}" -B "${HOST_BUILD_DIR}" \
   -DPLUGIN_FEDERATEDX=NO \
   -DPLUGIN_SPHINX=NO
 
-cmake --build "${HOST_BUILD_DIR}" --target import_executables -j"${CPUS}"
+cmake --build "${HOST_BUILD_DIR}" --target import_executables -j"${CPUS}" "${MAKE_SYNC_ARGS[@]}"
 
 if [[ ! -f "${HOST_BUILD_DIR}/import_executables.cmake" ]]; then
   echo "ERROR: import_executables.cmake was not generated in ${HOST_BUILD_DIR}" >&2
@@ -255,25 +380,31 @@ fi
 # 8. Stage 2: Cross-compile MariaDB server, client & mariadb-dump for Android arm64-v8a
 echo "=== Stage 2: Cross-compiling MariaDB ${MARIADB_VERSION} for Android ${ABI} API ${ANDROID_API} ==="
 ANDROID_COMMON_FLAGS="-fPIC -fPIE -O2 -I${STAGE_DIR}/include -D_GNU_SOURCE -Wno-unused-command-line-argument"
+ANDROID_C_FLAGS="${ANDROID_COMMON_FLAGS} -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-deprecated-non-prototype"
 
+PKG_CONFIG_LIBDIR="${STAGE_DIR}/lib/pkgconfig" \
+PKG_CONFIG_PATH="${STAGE_DIR}/lib/pkgconfig" \
 cmake -S "${MARIADB_SRC}" -B "${TARGET_BUILD_DIR}" \
   -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN_CMAKE}" \
   -DANDROID_ABI="${ABI}" \
   -DANDROID_PLATFORM="android-${ANDROID_API}" \
   -DANDROID_STL=c++_static \
+  -DCMAKE_FIND_ROOT_PATH="${STAGE_DIR}" \
   -DIMPORT_EXECUTABLES="${HOST_BUILD_DIR}/import_executables.cmake" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="/data/user/0/com.alpha10.webserver/files/a10/runtime/mariadb" \
   -DCMAKE_PREFIX_PATH="${STAGE_DIR}" \
-  -DCMAKE_C_FLAGS="${ANDROID_COMMON_FLAGS}" \
+  -DCMAKE_C_FLAGS="${ANDROID_C_FLAGS}" \
   -DCMAKE_CXX_FLAGS="${ANDROID_COMMON_FLAGS}" \
   -DCMAKE_EXE_LINKER_FLAGS="-pie -L${STAGE_DIR}/lib" \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
   -DWITH_PIC=ON \
   -DSTACK_DIRECTION=-1 \
   -DHAVE_GETTID=1 \
+  -DHAVE_POSIX_FALLOCATE=1 \
   -DHAVE_POLL_FINE_EXITCODE=0 \
   -DHAVE_SYSTEM_REGEX_EXITCODE=0 \
+  -DHAVE_FALLOC_PUNCH_HOLE_AND_KEEP_SIZE_EXITCODE=0 \
   -DHAVE_GCC_C11_ATOMICS_WITHOUT_LIBATOMIC=ON \
   -DHAVE_GCC_C11_ATOMICS_WITHOUT_LIBATOMIC_EXITCODE=0 \
   -DHAVE_IB_GCC_ATOMIC_BUILTINS=ON \
@@ -282,11 +413,15 @@ cmake -S "${MARIADB_SRC}" -B "${TARGET_BUILD_DIR}" \
   -DHAVE_IB_GCC_SYNC_SYNCHRONISE=ON \
   -DHAVE_IB_ATOMIC_PTHREAD_T_GCC=ON \
   -DHAVE_UCONTEXT_H=OFF \
+  -DWITH_LIBFMT=bundled \
   -DWITH_SSL=system \
   -DOPENSSL_ROOT_DIR="${STAGE_DIR}" \
   -DOPENSSL_INCLUDE_DIR="${STAGE_DIR}/include" \
   -DOPENSSL_SSL_LIBRARY="${STAGE_DIR}/lib/libssl.a" \
   -DOPENSSL_CRYPTO_LIBRARY="${STAGE_DIR}/lib/libcrypto.a" \
+  -DCONC_WITH_SSL=OPENSSL \
+  -DCONC_WITH_CURL=OFF \
+  -DCONC_WITH_UNIT_TESTS=OFF \
   -DWITH_ZLIB=system \
   -DZLIB_INCLUDE_DIR="${STAGE_DIR}/include" \
   -DZLIB_LIBRARY="${STAGE_DIR}/lib/libz.a" \
@@ -296,6 +431,11 @@ cmake -S "${MARIADB_SRC}" -B "${TARGET_BUILD_DIR}" \
   -DPCRE2_POSIX_LIBRARY="${STAGE_DIR}/lib/libpcre2-posix.a" \
   -DCURSES_INCLUDE_PATH="${STAGE_DIR}/include" \
   -DCURSES_LIBRARY="${STAGE_DIR}/lib/libncurses.a" \
+  -DCURSES_HAVE_CURSES_H=1 \
+  -DCURSES_HAVE_NCURSES_H=1 \
+  -DHAVE_TPUTS_IN_CURSES=1 \
+  -DHAVE_TERM_H=1 \
+  -DHAVE_TERMCAP_H=1 \
   -DWITH_READLINE=OFF \
   -DWITH_LIBWRAP=OFF \
   -DWITH_JEMALLOC=OFF \
@@ -360,11 +500,11 @@ cmake -S "${MARIADB_SRC}" -B "${TARGET_BUILD_DIR}" \
   -DPLUGIN_PROVIDER_LZO=NO \
   -DPLUGIN_PROVIDER_SNAPPY=NO
 
-# Strip any stray glibc-only -lpthread / -lrt / -lcrypt tokens (preserving -lcrypto)
+# Strip any stray glibc-only -lpthread / -lrt / -lcrypt / -lnsl / -lresolv / -lexecinfo tokens (preserving -lcrypto)
 python3 - <<PYEOF
 import pathlib, re
 
-token_re = re.compile(r"(?<![A-Za-z0-9_-])-l(?:pthread|rt|crypt)(?![A-Za-z0-9_-])")
+token_re = re.compile(r"(?<![A-Za-z0-9_-])-l(?:pthread|rt|crypt|nsl|resolv|execinfo)(?![A-Za-z0-9_-])")
 build_dir = pathlib.Path("${TARGET_BUILD_DIR}")
 for path in build_dir.rglob("*"):
     if path.is_file() and (path.name in ("link.txt", "flags.make", "build.ninja") or path.suffix == ".make"):
@@ -374,7 +514,7 @@ for path in build_dir.rglob("*"):
             path.write_text(cleaned)
 PYEOF
 
-cmake --build "${TARGET_BUILD_DIR}" --target mariadbd mariadb mariadb-dump -j"${CPUS}"
+cmake --build "${TARGET_BUILD_DIR}" --target mariadbd mariadb mariadb-dump -j"${CPUS}" "${MAKE_SYNC_ARGS[@]}"
 
 resolve_bin() {
   for candidate in "$@"; do
@@ -431,3 +571,17 @@ for bin in "${OUT_DIR}/liba10_mariadbd.so" "${OUT_DIR}/liba10_mariadb.so" "${OUT
 done
 
 echo "SUCCESS: Built MariaDB ${MARIADB_VERSION} binaries and share assets in ${OUT_DIR}"
+}
+
+set +e
+(
+  set -euo pipefail
+  build_main "$@"
+) 2>&1 | tee -a "${BUILD_LOG}"
+BUILD_RC="${PIPESTATUS[0]}"
+set -e
+
+if [[ "${BUILD_RC}" -ne 0 ]]; then
+  print_build_error_summary "MariaDB ${MARIADB_VERSION}" "${BUILD_LOG}" "${BUILD_RC}"
+  exit "${BUILD_RC}"
+fi
