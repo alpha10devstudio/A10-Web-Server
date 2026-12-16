@@ -512,6 +512,43 @@ if crc32_cc.exists():
     if old_flat in text and 'target("+crc+crypto+aes")' not in text:
         text = text.replace(old_flat, new_flat, 1)
     crc32_cc.write_text(text)
+
+# 13. Android Bionic uses 32-bit UTF-32 wchar_t without defining __STDC_ISO_10646__; also ensure NBBY is defined for libedit vis.c
+libedit_src = src / "extra" / "libedit" / "libedit-20221030-3.1" / "src"
+chartype_h = libedit_src / "chartype.h"
+if chartype_h.exists():
+    text = chartype_h.read_text()
+    old_guard = "\t!defined(__DragonFly__)\n"
+    if old_guard in text and "!defined(__ANDROID__)" not in text:
+        chartype_h.write_text(text.replace(old_guard, "\t!defined(__DragonFly__) && \\\n\t!defined(__ANDROID__)\n", 1))
+
+libedit_sys_h = libedit_src / "sys.h"
+if libedit_sys_h.exists():
+    text = libedit_sys_h.read_text()
+    marker = "#include <limits.h> // SIZE_MAX\n"
+    if marker in text and "NBBY" not in text:
+        libedit_sys_h.write_text(text.replace(marker, marker + "#if defined(__ANDROID__) && !defined(NBBY)\n#define NBBY CHAR_BIT\n#endif\n", 1))
+
+libedit_rl_c = libedit_src / "readline.c"
+if libedit_rl_c.exists():
+    text = libedit_rl_c.read_text()
+    old_pw = "username_completion_function(const char *text, int state)\n{\n\tstruct passwd *pass = NULL;"
+    if old_pw in text and "#ifdef __ANDROID__" not in text.split(old_pw, 1)[1][:60]:
+        new_pw = (
+            "username_completion_function(const char *text, int state)\n"
+            "{\n"
+            "#ifdef __ANDROID__\n"
+            "\t(void)text;\n"
+            "\t(void)state;\n"
+            "\treturn NULL;\n"
+            "#else\n"
+            "\tstruct passwd *pass = NULL;"
+        )
+        text = text.replace(old_pw, new_pw, 1)
+        old_ret = "\treturn strdup(pass->pw_name);\n}"
+        if old_ret in text:
+            text = text.replace(old_ret, "\treturn strdup(pass->pw_name);\n#endif\n}", 1)
+        libedit_rl_c.write_text(text)
 PYEOF
 
 # 5. Stage 1: Build host helper executables for cross-compilation
