@@ -48,7 +48,10 @@ err_re = re.compile(
     re.IGNORECASE,
 )
 
-hit_indices = [i for i, ln in enumerate(lines) if err_re.search(ln)]
+hit_indices = [
+    i for i, ln in enumerate(lines)
+    if err_re.search(ln) and not re.search(r"write error:\s*Broken pipe", ln, re.IGNORECASE)
+]
 windows = []
 for idx in hit_indices:
     start = max(0, idx - 4)
@@ -275,11 +278,15 @@ if [[ ! -f "${STAGE_DIR}/lib/libncurses.a" ]]; then
       --without-tests \
       --without-debug \
       --disable-stripping \
+      --disable-widec \
       --enable-overwrite \
       --enable-termcap
   make -j"${CPUS}"
   make install
   popd >/dev/null
+fi
+if [[ ! -f "${STAGE_DIR}/lib/libncurses.a" && -f "${STAGE_DIR}/lib/libncursesw.a" ]]; then
+  ln -sf libncursesw.a "${STAGE_DIR}/lib/libncurses.a"
 fi
 if [[ -f "${STAGE_DIR}/lib/libncurses.a" ]]; then
   ln -sf libncurses.a "${STAGE_DIR}/lib/libtinfo.a"
@@ -326,20 +333,37 @@ if get_pw.exists():
         get_pw.write_text(text)
 
 # Android Bionic <sys/types.h> defines uint (triggering HAVE_UINT) but omits ushort,
-# causing my_global.h to skip typedef unsigned short ushort;
+# causing my_global.h and libmariadb/include/ma_global.h to skip typedef unsigned short ushort;
 my_global = src / "include" / "my_global.h"
 if my_global.exists():
     text = my_global.read_text()
     target = "typedef unsigned short ushort;\n#endif"
-    if target in text and "defined(__ANDROID__) && !defined(HAVE_USHORT)" not in text:
+    if target in text and "A10_ANDROID_USHORT_DEFINED" not in text:
         replacement = (
             target
-            + "\n\n#if defined(__ANDROID__) && !defined(HAVE_USHORT)"
-            + "\n#define HAVE_USHORT"
+            + "\n\n#if defined(__ANDROID__) && !defined(A10_ANDROID_USHORT_DEFINED)"
+            + "\n#define A10_ANDROID_USHORT_DEFINED 1"
+            + "\n#ifndef HAVE_USHORT"
+            + "\n#define HAVE_USHORT 1"
+            + "\n#endif"
             + "\ntypedef unsigned short ushort;"
             + "\n#endif"
         )
         my_global.write_text(text.replace(target, replacement, 1))
+
+ma_global = src / "libmariadb" / "include" / "ma_global.h"
+if ma_global.exists():
+    text = ma_global.read_text()
+    target = "typedef unsigned short ushort;\n#endif"
+    if target in text and "A10_ANDROID_USHORT_DEFINED" not in text:
+        replacement = (
+            target
+            + "\n\n#if defined(__ANDROID__) && !defined(A10_ANDROID_USHORT_DEFINED)"
+            + "\n#define A10_ANDROID_USHORT_DEFINED 1"
+            + "\ntypedef unsigned short ushort;"
+            + "\n#endif"
+        )
+        ma_global.write_text(text.replace(target, replacement, 1))
 PYEOF
 
 # 7. Stage 1: Build native host import_executables (comp_err, comp_sql, gen_lex_hash, etc.)

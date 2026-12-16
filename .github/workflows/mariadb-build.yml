@@ -17,16 +17,32 @@ jobs:
       ANDROID_API: 26
 
     steps:
+      - name: Initialize error log collector
+        if: always()
+        run: |
+          mkdir -p "${RUNNER_TEMP}/a10_logs"
+          : > "${RUNNER_TEMP}/a10_logs/steps.tsv"
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install host build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential curl ca-certificates perl make file \
-            autoconf automake libtool pkg-config xz-utils cmake \
-            bison python3 libssl-dev zlib1g-dev libncurses5-dev
+          set -o pipefail
+          LOG_FILE="${RUNNER_TEMP}/a10_logs/01_install_host_deps.log"
+          set +e
+          (
+            set -euo pipefail
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends \
+              build-essential curl ca-certificates perl make file \
+              autoconf automake libtool pkg-config xz-utils cmake \
+              bison python3 libssl-dev zlib1g-dev libncurses5-dev
+          ) 2>&1 | tee "$LOG_FILE"
+          RC=${PIPESTATUS[0]}
+          set -e
+          printf '%s\t%s\t%s\n' "Install host build dependencies" "$RC" "$LOG_FILE" >> "${RUNNER_TEMP}/a10_logs/steps.tsv"
+          exit "$RC"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -36,27 +52,58 @@ jobs:
 
       - name: Setup Android SDK & Install NDK ${{ env.NDK_VERSION }}
         run: |
-          ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER="${ANDROID_SDK}/cmdline-tools/latest/bin/sdkmanager"
-          echo "ANDROID_HOME=${ANDROID_SDK}" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK}" >> "$GITHUB_ENV"
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "ndk;${NDK_VERSION}"
-          echo "ANDROID_NDK_HOME=${ANDROID_SDK}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          set -o pipefail
+          LOG_FILE="${RUNNER_TEMP}/a10_logs/02_setup_android_sdk.log"
+          set +e
+          (
+            set -euo pipefail
+            ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+            SDKMANAGER="${ANDROID_SDK}/cmdline-tools/latest/bin/sdkmanager"
+            echo "ANDROID_HOME=${ANDROID_SDK}" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=${ANDROID_SDK}" >> "$GITHUB_ENV"
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" --install "ndk;${NDK_VERSION}"
+            echo "ANDROID_NDK_HOME=${ANDROID_SDK}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          ) 2>&1 | tee "$LOG_FILE"
+          RC=${PIPESTATUS[0]}
+          set -e
+          printf '%s\t%s\t%s\n' "Setup Android SDK & Install NDK" "$RC" "$LOG_FILE" >> "${RUNNER_TEMP}/a10_logs/steps.tsv"
+          exit "$RC"
 
       - name: Build MariaDB 10.11 for arm64-v8a
         run: |
-          chmod +x native/mariadb/build-mariadb-android.sh
-          native/mariadb/build-mariadb-android.sh
-          sha256sum native/out/arm64-v8a/liba10_mariadb*.so > native/out/arm64-v8a/MARIADB_SHA256SUMS
+          set -o pipefail
+          LOG_FILE="${RUNNER_TEMP}/a10_logs/03_build_mariadb.log"
+          set +e
+          (
+            set -euo pipefail
+            export GITHUB_STEP_SUMMARY=""
+            chmod +x native/mariadb/build-mariadb-android.sh
+            native/mariadb/build-mariadb-android.sh
+            sha256sum native/out/arm64-v8a/liba10_mariadb*.so > native/out/arm64-v8a/MARIADB_SHA256SUMS
+          ) 2>&1 | tee "$LOG_FILE"
+          RC=${PIPESTATUS[0]}
+          set -e
+          printf '%s\t%s\t%s\n' "Build MariaDB 10.11 for arm64-v8a" "$RC" "$LOG_FILE" >> "${RUNNER_TEMP}/a10_logs/steps.tsv"
+          exit "$RC"
 
       - name: Verify ELF architecture
         run: |
-          for bin in native/out/arm64-v8a/liba10_mariadbd.so native/out/arm64-v8a/liba10_mariadb.so native/out/arm64-v8a/liba10_mariadb_dump.so; do
-            test -f "$bin"
-            file "$bin" | grep -q "ARM aarch64"
-          done
-          test -f native/out/mariadb-share/english/errmsg.sys
+          set -o pipefail
+          LOG_FILE="${RUNNER_TEMP}/a10_logs/04_verify_mariadb.log"
+          set +e
+          (
+            set -euo pipefail
+            for bin in native/out/arm64-v8a/liba10_mariadbd.so native/out/arm64-v8a/liba10_mariadb.so native/out/arm64-v8a/liba10_mariadb_dump.so; do
+              test -f "$bin"
+              file "$bin" | grep -q "ARM aarch64"
+            done
+            test -f native/out/mariadb-share/english/errmsg.sys
+          ) 2>&1 | tee "$LOG_FILE"
+          RC=${PIPESTATUS[0]}
+          set -e
+          printf '%s\t%s\t%s\n' "Verify ELF architecture" "$RC" "$LOG_FILE" >> "${RUNNER_TEMP}/a10_logs/steps.tsv"
+          exit "$RC"
 
       - name: Upload MariaDB arm64-v8a artifact
         uses: actions/upload-artifact@v4
@@ -67,3 +114,443 @@ jobs:
             native/out/arm64-v8a/MARIADB_SHA256SUMS
             native/out/mariadb-share/
           if-no-files-found: error
+
+      - name: Generate GitHub Actions Error Report
+        if: always()
+        env:
+          A10_JOB_STATUS: ${{ job.status }}
+        run: |
+          python3 - "${A10_JOB_STATUS}" "${RUNNER_TEMP}/a10_logs/steps.tsv" <<'PYEOF' || true
+          import os, pathlib, re, sys, xml.etree.ElementTree as ET
+
+          def generate_report():
+              job_status = (sys.argv[1] if len(sys.argv) > 1 else "success").strip().lower()
+              steps_tsv = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
+              workflow = os.environ.get("GITHUB_WORKFLOW") or "N/A"
+              branch = os.environ.get("GITHUB_REF_NAME") or "N/A"
+              ansi_re = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+              steps = []
+              if steps_tsv and steps_tsv.exists():
+                  for row in steps_tsv.read_text(errors="replace").splitlines():
+                      parts = row.split("\t")
+                      if len(parts) >= 3:
+                          try:
+                              rc = int(parts[1])
+                          except ValueError:
+                              rc = 1
+                          steps.append((parts[0], rc, pathlib.Path(parts[2])))
+
+              errors, warnings = [], []
+              err_seen, warn_seen = {}, {}
+
+              def add_error(etype, fpath, line, col, task, msg, step, cause="N/A"):
+                  fpath = (fpath or "N/A").strip()
+                  line = str(line or "N/A").strip()
+                  col = str(col or "N/A").strip()
+                  task = (task or "N/A").strip()
+                  msg = re.sub(r"\s+", " ", (msg or "").strip()) or "Unknown error"
+                  cause = re.sub(r"\s+", " ", (cause or "N/A").strip()) or "N/A"
+                  key = (etype, fpath, line, col, msg)
+                  if key in err_seen:
+                      err_seen[key]["count"] += 1
+                      if err_seen[key]["cause"] == "N/A" and cause != "N/A":
+                          err_seen[key]["cause"] = cause
+                      return
+                  entry = {"type": etype, "file": fpath, "line": line, "col": col, "task": task, "msg": msg, "step": step, "cause": cause, "count": 1}
+                  err_seen[key] = entry
+                  errors.append(entry)
+
+              def add_warning(fpath, line, col, msg, step):
+                  fpath = (fpath or "N/A").strip()
+                  line = str(line or "N/A").strip()
+                  col = str(col or "N/A").strip()
+                  msg = re.sub(r"\s+", " ", (msg or "").strip()) or "Warning"
+                  key = (fpath, line, col, msg)
+                  if key in warn_seen:
+                      warn_seen[key]["count"] += 1
+                      return
+                  entry = {"file": fpath, "line": line, "col": col, "msg": msg, "step": step, "count": 1}
+                  warn_seen[key] = entry
+                  warnings.append(entry)
+
+              def classify_file_err(fpath, msg):
+                  fl, ml = fpath.lower(), msg.lower()
+                  if "androidmanifest.xml" in fl:
+                      return "MANIFEST ERROR"
+                  if fl.endswith((".xml", ".png", ".webp")) or "aapt" in ml or ("resource" in ml and "linking" in ml):
+                      return "RESOURCE LINKING ERROR"
+                  if "duplicate class" in ml:
+                      return "DUPLICATE CLASS ERROR"
+                  if fl.endswith(".java"):
+                      if any(k in ml for k in ("';' expected", "illegal start", "reached end of file", "syntax")):
+                          return "SYNTAX ERROR"
+                      if any(k in ml for k in ("cannot find symbol", "does not exist")):
+                          return "UNRESOLVED REFERENCE"
+                      return "JAVA ERROR"
+                  if fl.endswith((".kt", ".kts")):
+                      if "unresolved reference" in ml or "cannot access" in ml:
+                          return "UNRESOLVED REFERENCE"
+                      if "expecting " in ml or "syntax error" in ml:
+                          return "SYNTAX ERROR"
+                      return "KOTLIN ERROR"
+                  if "no such file or directory" in ml or "file not found" in ml:
+                      return "FILE NOT FOUND ERROR"
+                  return "COMPILATION ERROR"
+
+              noise_re = re.compile(
+                  r"write error:\s*Broken pipe|^\s*--\s+(?:Performing Test|Looking for|Check\b)|^\s*checking\s+.*\.\.\.|"
+                  r"(?:^|\s)0\s+errors?(?:\s+generated|\b)|^\s*NO ERRORS FOUND\s*$|^::(?:error|warning|notice|debug|group|endgroup)",
+                  re.IGNORECASE,
+              )
+              cascade_re = re.compile(
+                  r"^(?:g?make(?:\[\d+\])?:\s*\*\*\*.*Error\s+\d+|ninja:\s*build stopped:|Configuring incomplete, errors occurred!|"
+                  r"CMake Generate step failed|Compilation failed;\s*see the compiler error output|##\[error\]Process completed with exit code)",
+                  re.IGNORECASE,
+              )
+              re_kt_loc = re.compile(r"^e:\s+(?:file://)?(.+?):(\d+):(\d+)(?::)?\s+(.+)$")
+              re_kt_paren = re.compile(r"^e:\s+(?:file://)?(.+?):\s*\((\d+),\s*(\d+)\):\s*(.+)$")
+              re_kt_line = re.compile(r"^e:\s+(?:file://)?(.+?):(\d+)(?::)?\s+(.+)$")
+              re_kt_msg = re.compile(r"^e:\s+(.+)$")
+              re_kt_w_loc = re.compile(r"^w:\s+(?:file://)?(.+?):(\d+):(\d+)(?::)?\s+(.+)$")
+              re_kt_w_line = re.compile(r"^w:\s+(?:file://)?(.+?):(\d+)(?::)?\s+(.+)$")
+              re_kt_w_msg = re.compile(r"^w:\s+(.+)$")
+              re_diag_col = re.compile(r"^(?:ERROR:\s*)?(.+?):(\d+):(\d+)(?:-\d+(?::\d+)?)?:\s+(?:(?:AAPT:?|fatal)\s+)?(error|warning):\s*(.*)$", re.IGNORECASE)
+              re_diag_line = re.compile(r"^(?:ERROR:\s*)?(.+?):(\d+):\s+(?:(?:AAPT:?|fatal)\s+)?(error|warning):\s*(.*)$", re.IGNORECASE)
+              re_cmake_at = re.compile(r"^CMake Error at (.+?):(\d+)(?:\s*\([^)]*\))?:\s*$")
+              re_cmake_msg = re.compile(r"^CMake Error:\s*(.+)$")
+              re_cmake_warn = re.compile(r"^CMake Warning(?:\s+at\s+(.+?):(\d+)(?:\s*\([^)]*\))?)?:\s*(.*)$")
+              re_conf_err = re.compile(r"^configure:\s*error:\s*(.+)$", re.IGNORECASE)
+              re_conf_warn = re.compile(r"^configure:\s*WARNING:\s*(.+)$", re.IGNORECASE)
+              re_ld_err = re.compile(r"^(?:.*/)?ld(?:\.lld)?(?:\.exe)?:\s*error:\s*(.+)$", re.IGNORECASE)
+              re_ld_sym = re.compile(r"^(?:.*/)?(?:ld(?:\.lld)?:\s*)?(undefined symbol:\s*.+|undefined reference to\s+.+|cannot find -l\S+)$", re.IGNORECASE)
+              re_dup_cls = re.compile(r"Duplicate class\s+(.+?)\s+found in modules\s+(.+)", re.IGNORECASE)
+              re_dep_err = re.compile(r"^(?:>\s*)?(Could not resolve (?:all (?:files|dependencies) for configuration .+|.+)|Could not find [^\s]+:[^\s]+:[^\s]+|Failed to resolve:\s*.+)$", re.IGNORECASE)
+              re_manifest = re.compile(r"^Manifest merger failed(?:\s*:\s*(.+))?", re.IGNORECASE)
+              re_aapt = re.compile(r"^(?:AAPT:\s*error:\s*(.+)|Android resource linking failed.*)$", re.IGNORECASE)
+              re_fnf = re.compile(r"^(?:.+?:\s*)?(No such file or directory|FileNotFoundException:\s*.+|No rule to make target\s+.+)$", re.IGNORECASE)
+              re_gen_err = re.compile(r"^(?:ERROR|FATAL):\s*(.+)$|^(curl:\s*\(\d+\)\s*.+)$", re.IGNORECASE)
+              re_task = re.compile(r"^>\s*Task\s+(:\S+)(?:\s+(FAILED|UP-TO-DATE|FROM-CACHE|SKIPPED|NO-SOURCE))?")
+
+              def is_valid_path(p):
+                  p = p.strip()
+                  if not p or re.match(r"^(?:https?|ftp|\d+)$", p):
+                      return False
+                  return ("/" in p or "\\" in p or "." in p)
+
+              lint_xml_parsed, test_xml_parsed = False, False
+              for step_name, rc, log_path in steps:
+                  is_gradle_step = any(k in step_name.lower() for k in ("gradle", "lint", "apk", "unit tests"))
+                  raw_lines = log_path.read_text(errors="replace").splitlines() if log_path.exists() else []
+                  step_err_start = len(errors)
+                  current_task = "N/A"
+                  failed_tasks, step_task_errors, step_cascades = set(), set(), []
+                  in_summary_block, in_gradle_failure, gradle_fail_lines = False, False, []
+
+                  for i, raw in enumerate(raw_lines):
+                      s = ansi_re.sub("", raw).rstrip("\r")
+                      st = s.strip()
+                      if not st:
+                          if in_gradle_failure and gradle_fail_lines:
+                              in_gradle_failure = False
+                          continue
+                      if re.match(r"^={20,}$", st):
+                          if i + 1 < len(raw_lines) and "[ERROR SUMMARY]" in raw_lines[i + 1]:
+                              in_summary_block = True
+                              continue
+                          if in_summary_block:
+                              in_summary_block = False
+                              continue
+                      if in_summary_block or noise_re.search(st):
+                          continue
+
+                      mt = re_task.match(st)
+                      if mt:
+                          current_task = mt.group(1)
+                          if mt.group(2) == "FAILED":
+                              failed_tasks.add(current_task)
+                          continue
+
+                      if st.startswith("FAILURE: Build failed with an exception."):
+                          in_gradle_failure, gradle_fail_lines = True, []
+                          continue
+                      if in_gradle_failure:
+                          if st.startswith(("* Try:", "* Get more help", "BUILD FAILED")):
+                              in_gradle_failure = False
+                          elif not st.startswith("* What went wrong:"):
+                              tm = re.search(r"Execution failed for task '([^']+)'", st)
+                              if tm:
+                                  current_task = tm.group(1)
+                                  failed_tasks.add(current_task)
+                              gradle_fail_lines.append(st)
+
+                      if cascade_re.search(st):
+                          step_cascades.append((current_task, st))
+                          continue
+
+                      m = re_kt_loc.match(st) or re_kt_paren.match(st)
+                      if m and is_valid_path(m.group(1)):
+                          add_error(classify_file_err(m.group(1), m.group(4)), m.group(1), m.group(2), m.group(3), current_task, m.group(4), step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_kt_line.match(st)
+                      if m and is_valid_path(m.group(1)):
+                          add_error(classify_file_err(m.group(1), m.group(3)), m.group(1), m.group(2), "N/A", current_task, m.group(3), step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_kt_msg.match(st)
+                      if m:
+                          add_error("KOTLIN ERROR", "N/A", "N/A", "N/A", current_task, m.group(1), step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_kt_w_loc.match(st)
+                      if m and is_valid_path(m.group(1)):
+                          add_warning(m.group(1), m.group(2), m.group(3), m.group(4), step_name)
+                          continue
+                      m = re_kt_w_line.match(st)
+                      if m and is_valid_path(m.group(1)):
+                          add_warning(m.group(1), m.group(2), "N/A", m.group(3), step_name)
+                          continue
+                      m = re_kt_w_msg.match(st)
+                      if m:
+                          add_warning("N/A", "N/A", "N/A", m.group(1), step_name)
+                          continue
+
+                      m = re_diag_col.match(st)
+                      if m and is_valid_path(m.group(1)):
+                          fp, ln, cl, sev, msg = m.group(1), m.group(2), m.group(3), m.group(4).lower(), m.group(5).strip()
+                          if not msg and i + 1 < len(raw_lines):
+                              msg = ansi_re.sub("", raw_lines[i + 1]).strip()
+                          if sev == "warning":
+                              add_warning(fp, ln, cl, msg, step_name)
+                          else:
+                              cause = "N/A"
+                              for la in raw_lines[i + 1 : i + 6]:
+                                  las = ansi_re.sub("", la).strip()
+                                  if re.search(r":\s*note:\s*(.+)$", las):
+                                      cause = re.sub(r"^.*?:\s*note:\s*", "", las)
+                                      break
+                                  if las.startswith(("symbol:", "location:")):
+                                      cause = las if cause == "N/A" else f"{cause}; {las}"
+                              add_error(classify_file_err(fp, msg), fp, ln, cl, current_task, msg or "Compilation error", step_name, cause)
+                              step_task_errors.add(current_task)
+                          continue
+
+                      m = re_diag_line.match(st)
+                      if m and is_valid_path(m.group(1)):
+                          fp, ln, sev, msg = m.group(1), m.group(2), m.group(3).lower(), m.group(4).strip()
+                          if not msg and i + 1 < len(raw_lines):
+                              msg = ansi_re.sub("", raw_lines[i + 1]).strip()
+                          if sev == "warning":
+                              add_warning(fp, ln, "N/A", msg, step_name)
+                          else:
+                              cause = "N/A"
+                              for la in raw_lines[i + 1 : i + 6]:
+                                  las = ansi_re.sub("", la).strip()
+                                  if re.search(r":\s*note:\s*(.+)$", las):
+                                      cause = re.sub(r"^.*?:\s*note:\s*", "", las)
+                                      break
+                                  if las.startswith(("symbol:", "location:")):
+                                      cause = las if cause == "N/A" else f"{cause}; {las}"
+                              add_error(classify_file_err(fp, msg), fp, ln, "N/A", current_task, msg or "Compilation error", step_name, cause)
+                              step_task_errors.add(current_task)
+                          continue
+
+                      m = re_dup_cls.search(st)
+                      if m:
+                          add_error("DUPLICATE CLASS ERROR", "N/A", "N/A", "N/A", current_task, st, step_name, f"Duplicate class {m.group(1)} in {m.group(2)}")
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_dep_err.match(st)
+                      if m:
+                          add_error("DEPENDENCY ERROR", "N/A", "N/A", "N/A", current_task, m.group(1), step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_manifest.match(st)
+                      if m:
+                          add_error("MANIFEST ERROR", "AndroidManifest.xml", "N/A", "N/A", current_task, st, step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_aapt.match(st)
+                      if m:
+                          add_error("RESOURCE LINKING ERROR", "N/A", "N/A", "N/A", current_task, m.group(1) or st, step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_ld_err.match(st)
+                      if m:
+                          add_error("LINKER ERROR", "N/A", "N/A", "N/A", current_task, m.group(1), step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_ld_sym.match(st)
+                      if m:
+                          add_error("LINKER ERROR", "N/A", "N/A", "N/A", current_task, m.group(1), step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_cmake_at.match(st)
+                      if m:
+                          msg_lines = []
+                          for la in raw_lines[i + 1 : i + 5]:
+                              las = ansi_re.sub("", la).strip()
+                              if not las or las.startswith("Call Stack") or cascade_re.search(las) or re_ld_err.match(las) or re_ld_sym.match(las) or re_cmake_at.match(las) or re_cmake_msg.match(las) or re_diag_col.match(las) or re_diag_line.match(las):
+                                  break
+                              msg_lines.append(las)
+                          add_error("CMAKE ERROR", m.group(1), m.group(2), "N/A", current_task, " ".join(msg_lines) or "CMake configuration error", step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_cmake_msg.match(st)
+                      if m:
+                          add_error("CMAKE ERROR", "N/A", "N/A", "N/A", current_task, m.group(1), step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_cmake_warn.match(st)
+                      if m:
+                          add_warning(m.group(1) or "N/A", m.group(2) or "N/A", "N/A", m.group(3) or st, step_name)
+                          continue
+                      m = re_conf_err.match(st)
+                      if m:
+                          add_error("BUILD CONFIGURATION ERROR", "configure", "N/A", "N/A", current_task, m.group(1), step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_conf_warn.match(st)
+                      if m:
+                          add_warning("configure", "N/A", "N/A", m.group(1), step_name)
+                          continue
+                      m = re_fnf.match(st)
+                      if m and rc != 0:
+                          add_error("FILE NOT FOUND ERROR", "N/A", "N/A", "N/A", current_task, st, step_name)
+                          step_task_errors.add(current_task)
+                          continue
+                      m = re_gen_err.match(st)
+                      if m:
+                          add_error("BUILD FAILURE", "N/A", "N/A", "N/A", current_task, m.group(1) or m.group(2), step_name)
+                          step_task_errors.add(current_task)
+                          continue
+
+                  if is_gradle_step and not lint_xml_parsed:
+                      lint_xml = pathlib.Path("app/build/reports/lint-results-debug.xml")
+                      if lint_xml.exists() and ("lint" in step_name.lower() or any("lint" in t.lower() for t in failed_tasks) or any(":app:lint" in ln for ln in raw_lines)):
+                          lint_xml_parsed = True
+                          try:
+                              root = ET.fromstring(lint_xml.read_text(errors="replace"))
+                              for issue in root.findall(".//issue"):
+                                  sev = issue.attrib.get("severity", "")
+                                  loc = issue.find("location")
+                                  fp = loc.attrib.get("file", "N/A") if loc is not None else "N/A"
+                                  ln = loc.attrib.get("line", "N/A") if loc is not None else "N/A"
+                                  cl = loc.attrib.get("column", "N/A") if loc is not None else "N/A"
+                                  msg = f"[{issue.attrib.get('id', 'Lint')}] {issue.attrib.get('message', '')}".strip()
+                                  if sev in ("Error", "Fatal"):
+                                      add_error("LINT ERROR", fp, ln, cl, ":app:lintDebug", msg, step_name)
+                                      step_task_errors.add(":app:lintDebug")
+                                  elif sev == "Warning":
+                                      add_warning(fp, ln, cl, msg, step_name)
+                          except Exception:
+                              pass
+                  if is_gradle_step and not test_xml_parsed:
+                      test_dir = pathlib.Path("app/build/test-results/testDebugUnitTest")
+                      if test_dir.exists() and ("test" in step_name.lower() or any("test" in t.lower() for t in failed_tasks) or any(":app:test" in ln for ln in raw_lines)):
+                          test_xml_parsed = True
+                          for xf in sorted(test_dir.glob("TEST-*.xml")):
+                              try:
+                                  root = ET.fromstring(xf.read_text(errors="replace"))
+                                  for tc in root.findall(".//testcase"):
+                                      fail = tc.find("failure")
+                                      if fail is None:
+                                          fail = tc.find("error")
+                                      if fail is not None:
+                                          cls = tc.attrib.get("classname", "UnitTest")
+                                          name = tc.attrib.get("name", "test")
+                                          fmsg = fail.attrib.get("message") or ((fail.text or "").splitlines()[0] if fail.text else "") or "Assertion failed"
+                                          add_error("TEST FAILURE", cls, "N/A", "N/A", ":app:testDebugUnitTest", f"{name}: {fmsg}", step_name, fail.attrib.get("type", "N/A"))
+                                          step_task_errors.add(":app:testDebugUnitTest")
+                              except Exception:
+                                  pass
+
+                  if rc != 0 and len(errors) == step_err_start:
+                      if gradle_fail_lines:
+                          tm = re.search(r"Execution failed for task '([^']+)'", " ".join(gradle_fail_lines))
+                          ftask = tm.group(1) if tm else next(iter(failed_tasks), "N/A")
+                          cause = " ".join(gradle_fail_lines[1:3]) if len(gradle_fail_lines) > 1 else "N/A"
+                          add_error("BUILD FAILURE", "N/A", "N/A", "N/A", ftask, gradle_fail_lines[0], step_name, cause)
+                      elif step_cascades:
+                          ftask, cmsg = step_cascades[0]
+                          add_error("BUILD FAILURE", "N/A", "N/A", "N/A", ftask, cmsg, step_name)
+                      else:
+                          tail = [ansi_re.sub("", ln).strip() for ln in raw_lines if ansi_re.sub("", ln).strip() and not noise_re.search(ln)]
+                          msg = tail[-1] if tail else f"Step failed with exit code {rc}"
+                          etype = "FILE NOT FOUND ERROR" if "verify" in step_name.lower() else "BUILD FAILURE"
+                          add_error(etype, "N/A", "N/A", "N/A", next(iter(failed_tasks), "N/A"), msg, step_name, f"Process exited with code {rc}")
+                  elif rc != 0 and failed_tasks:
+                      for ft in sorted(failed_tasks):
+                          if ft not in step_task_errors and not any(e["task"] == ft and e["step"] == step_name for e in errors):
+                              cause = " ".join(gradle_fail_lines[:2]) if gradle_fail_lines else "N/A"
+                              add_error("BUILD FAILURE", "N/A", "N/A", "N/A", ft, f"Task {ft} failed", step_name, cause)
+
+              failed = (job_status == "failure") or any(rc != 0 for _, rc, _ in steps) or (len(errors) > 0)
+              if failed and len(errors) == 0:
+                  add_error("BUILD FAILURE", "N/A", "N/A", "N/A", "N/A", f"Workflow job ended with status '{job_status}'", "Workflow Job", "An action or runner step outside shell capture failed.")
+
+              status_str = "FAILED" if failed else "SUCCESS"
+              err_cnt_str, warn_cnt_str = f"{len(errors):02d}", f"{len(warnings):02d}"
+              out = [
+                  "============================================================",
+                  "GITHUB ACTIONS ERROR REPORT",
+                  "",
+                  f"STATUS       : {status_str}",
+                  f"WORKFLOW     : {workflow}",
+                  f"BRANCH       : {branch}",
+                  f"TOTAL ERRORS : {err_cnt_str}",
+                  f"WARNINGS     : {warn_cnt_str}",
+              ]
+              if not failed and len(errors) == 0 and len(warnings) == 0:
+                  out.extend(["============================================================", "NO ERRORS FOUND", "", "Workflow completed successfully.", "============================================================", "END OF ERROR REPORT"])
+              else:
+                  for idx, e in enumerate(errors, 1):
+                      msg_out = f"{e['msg']} (Occurred {e['count']} times)" if e["count"] > 1 else e["msg"]
+                      out.extend(["---", f"[ERROR {idx:02d}] {e['type']}"])
+                      if e["type"] == "BUILD FAILURE":
+                          out.append(f"Task    : {e['task']}")
+                      out.extend([f"File    : {e['file']}", f"Line    : {e['line']}"])
+                      if e["col"] != "N/A":
+                          out.append(f"Column  : {e['col']}")
+                      if e["type"] != "BUILD FAILURE" and e["task"] != "N/A":
+                          out.append(f"Task    : {e['task']}")
+                      out.extend([f"Message : {msg_out}", f"Step    : {e['step']}", f"Cause   : {e['cause']}"])
+                  if len(warnings) > 0:
+                      out.extend(["============================================================", "WARNINGS"])
+                      for idx, w in enumerate(warnings[:50], 1):
+                          wmsg = f"{w['msg']} (Occurred {w['count']} times)" if w["count"] > 1 else w["msg"]
+                          out.extend(["", f"[WARNING {idx:02d}]", f"File    : {w['file']}", f"Line    : {w['line']}"])
+                          if w["col"] != "N/A":
+                              out.append(f"Column  : {w['col']}")
+                          out.extend([f"Message : {wmsg}", f"Step    : {w['step']}"])
+                      if len(warnings) > 50:
+                          out.extend(["", f"... and {len(warnings) - 50} additional unique warnings omitted."])
+                  action_req = "Fix compilation and build errors listed above." if failed else "None (review warnings if needed)."
+                  out.extend([
+                      "============================================================",
+                      "FINAL SUMMARY",
+                      "",
+                      f"Workflow Status : {status_str}",
+                      f"Errors          : {err_cnt_str}",
+                      f"Warnings        : {warn_cnt_str}",
+                      f"Action Required : {action_req}",
+                      "============================================================",
+                      "END OF ERROR REPORT",
+                  ])
+
+              report = "\n".join(out)
+              print(report)
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  try:
+                      with open(summary_path, "a", encoding="utf-8") as fh:
+                          fh.write(f"\n```text\n{report}\n```\n")
+                  except OSError:
+                      pass
+
+          try:
+              generate_report()
+          except Exception as exc:
+              print(f"============================================================\nGITHUB ACTIONS ERROR REPORT\n\nSTATUS       : FAILED\nWORKFLOW     : {os.environ.get('GITHUB_WORKFLOW', 'N/A')}\nBRANCH       : {os.environ.get('GITHUB_REF_NAME', 'N/A')}\nTOTAL ERRORS : 01\nWARNINGS     : 00\n---\n[ERROR 01] BUILD FAILURE\nTask    : N/A\nFile    : N/A\nLine    : N/A\nMessage : Internal error while formatting report: {exc}\nStep    : Generate GitHub Actions Error Report\nCause   : N/A\n============================================================\nEND OF ERROR REPORT")
+          PYEOF

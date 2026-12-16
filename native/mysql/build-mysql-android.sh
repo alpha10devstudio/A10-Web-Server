@@ -48,7 +48,10 @@ err_re = re.compile(
     re.IGNORECASE,
 )
 
-hit_indices = [i for i, ln in enumerate(lines) if err_re.search(ln)]
+hit_indices = [
+    i for i, ln in enumerate(lines)
+    if err_re.search(ln) and not re.search(r"write error:\s*Broken pipe", ln, re.IGNORECASE)
+]
 windows = []
 for idx in hit_indices:
     start = max(0, idx - 4)
@@ -230,11 +233,15 @@ if [[ ! -f "${STAGE_DIR}/lib/libncurses.a" ]]; then
       --without-tests \
       --without-debug \
       --disable-stripping \
+      --disable-widec \
       --enable-overwrite \
       --enable-termcap
   make -j"${CPUS}"
   make install
   popd >/dev/null
+fi
+if [[ ! -f "${STAGE_DIR}/lib/libncurses.a" && -f "${STAGE_DIR}/lib/libncursesw.a" ]]; then
+  ln -sf libncursesw.a "${STAGE_DIR}/lib/libncurses.a"
 fi
 if [[ -f "${STAGE_DIR}/lib/libncurses.a" ]]; then
   ln -sf libncurses.a "${STAGE_DIR}/lib/libtinfo.a"
@@ -376,13 +383,17 @@ if dns_srv_cc.exists():
         text = text.replace("#ifdef LINUX_ALPINE", "#if defined(LINUX_ALPINE) || defined(__ANDROID__)")
         dns_srv_cc.write_text(text)
 
-# 7. Fix missing <ctype.h> when HAVE_GETPASS is unset (Android Bionic)
+# 7. Fix missing <ctype.h>/<unistd.h> and C++ uchar* my_read() call when HAVE_GETPASS is unset (Android Bionic)
 getpass_cc = src / "sql-common" / "get_password.cc"
 if getpass_cc.exists():
     text = getpass_cc.read_text()
     if "<ctype.h>" not in text and "<cctype>" not in text:
-        text = text.replace('#include "m_ctype.h"\n', '#include "m_ctype.h"\n#include <ctype.h>\n', 1)
-        getpass_cc.write_text(text)
+        text = text.replace('#include "m_ctype.h"\n', '#include "m_ctype.h"\n#include <ctype.h>\n#include <unistd.h>\n', 1)
+    old_read = "if (my_read(fd, &tmp, 1, MYF(0)) != 1) break;"
+    new_read = "if (my_read(fd, reinterpret_cast<uchar *>(&tmp), 1, MYF(0)) != 1) break;"
+    if old_read in text:
+        text = text.replace(old_read, new_read, 1)
+    getpass_cc.write_text(text)
 
 # 8. Android Bionic omits pthread_cancel(); guard my_thread_cancel cleanly
 my_thread_cc = src / "mysys" / "my_thread.cc"
