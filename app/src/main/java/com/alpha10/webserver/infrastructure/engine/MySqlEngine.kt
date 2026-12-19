@@ -89,6 +89,7 @@ class MySqlEngine(
 
                 extractShareAssetsInternal()
                 writeMyCnf(overwrite = !myCnfFile.exists())
+                sanitizeExistingMyCnfIfNeeded()
                 if (!clientCnfFile.exists()) {
                     writeAdminClientCnf("")
                 } else {
@@ -98,7 +99,7 @@ class MySqlEngine(
                 val verRes = NativeProcessSupervisor.nativeExecSync(
                     executablePath = bin.absolutePath,
                     args = arrayOf("--version"),
-                    envVars = emptyArray(),
+                    envVars = buildEnvVars(),
                     workingDir = storageManager.mysqlRuntimeDir.absolutePath
                 )
                 val verCombined = (verRes.stdout + "\n" + verRes.stderr).trim()
@@ -142,6 +143,7 @@ class MySqlEngine(
 
                 extractShareAssetsInternal()
                 writeMyCnf(overwrite = !myCnfFile.exists())
+                sanitizeExistingMyCnfIfNeeded()
                 if (!clientCnfFile.exists()) {
                     writeAdminClientCnf("")
                 }
@@ -166,7 +168,7 @@ class MySqlEngine(
                 val spawnedPid = NativeProcessSupervisor.nativeSpawnDaemon(
                     executablePath = bin.absolutePath,
                     args = arrayOf("--defaults-file=${myCnfFile.absolutePath}"),
-                    envVars = emptyArray(),
+                    envVars = buildEnvVars(),
                     workingDir = storageManager.mysqlRuntimeDir.absolutePath,
                     stdoutLogPath = stdoutLog.absolutePath,
                     stderrLogPath = stderrLog.absolutePath
@@ -556,6 +558,7 @@ class MySqlEngine(
         }
 
         val initSqlFile = File(storageManager.mysqlTempDir, "mysql_init_finalize.sql")
+        val errorLogOffset = errorLogFile.takeIf { it.exists() }?.length() ?: 0L
         try {
             initSqlFile.writeText(MySqlConfigGenerator.generateInitFinalizeSql(rootPassword))
 
@@ -566,11 +569,12 @@ class MySqlEngine(
                     "--initialize-insecure",
                     "--init-file=${initSqlFile.absolutePath}"
                 ),
-                envVars = emptyArray(),
+                envVars = buildEnvVars(),
                 workingDir = storageManager.mysqlRuntimeDir.absolutePath
             )
             if (res.exitCode != 0) {
-                error("MySQL --initialize-insecure failed (code=${res.exitCode}): ${(res.stderr + "\n" + res.stdout).trim()}")
+                val detail = formatFailureDetail(res.stderr, res.stdout, errorLogOffset)
+                error("MySQL --initialize-insecure failed (code=${res.exitCode}): $detail")
             }
             logger.info("mysql", "Initialized MySQL 8.0 InnoDB data dictionary at ${storageManager.mysqlDataDir.absolutePath}")
         } finally {
@@ -604,17 +608,20 @@ class MySqlEngine(
         require(myCnfFile.exists()) {
             "my.cnf missing at ${myCnfFile.absolutePath}"
         }
+        sanitizeExistingMyCnfIfNeeded()
+        val errorLogOffset = errorLogFile.takeIf { it.exists() }?.length() ?: 0L
         val res = NativeProcessSupervisor.nativeExecSync(
             executablePath = bin.absolutePath,
             args = arrayOf(
                 "--defaults-file=${myCnfFile.absolutePath}",
                 "--validate-config"
             ),
-            envVars = emptyArray(),
+            envVars = buildEnvVars(),
             workingDir = storageManager.mysqlRuntimeDir.absolutePath
         )
         if (res.exitCode != 0) {
-            error("mysqld --validate-config failed (code=${res.exitCode}): ${(res.stderr + "\n" + res.stdout).trim()}")
+            val detail = formatFailureDetail(res.stderr, res.stdout, errorLogOffset)
+            error("mysqld --validate-config failed (code=${res.exitCode}): $detail")
         }
     }
 
@@ -673,6 +680,49 @@ class MySqlEngine(
     private fun isDataDirectoryInitialized(): Boolean =
         File(storageManager.mysqlDataDir, "mysql.ibd").exists() &&
             File(storageManager.mysqlDataDir, "ibdata1").exists()
+
+    private fun buildEnvVars(): Array<String> = arrayOf(
+        "TMPDIR=${storageManager.mysqlTempDir.absolutePath}",
+        "TEMP=${storageManager.mysqlTempDir.absolutePath}",
+        "HOME=${storageManager.mysqlRuntimeDir.absolutePath}"
+    )
+
+    private fun sanitizeExistingMyCnfIfNeeded() {
+        if (!myCnfFile.exists()) return
+        val lines = runCatching { myCnfFile.readLines() }.getOrNull() ?: return
+        val filtered = lines.filterNot { line ->
+            val trimmed = line.trim()
+            trimmed.startsWith("mysqlx=", ignoreCase = true) ||
+                trimmed.startsWith("mysqlx ", ignoreCase = true) && trimmed.contains("=")
+        }
+        if (filtered.size != lines.size) {
+            myCnfFile.writeText(filtered.joinToString("\n") + "\n")
+            logger.info("mysql", "Removed unsupported mysqlx option from existing my.cnf")
+        }
+    }
+
+    private fun readErrorLogSince(offset: Long, fallbackMaxLines: Int = 12): String {
+        if (!errorLogFile.exists()) return ""
+        return runCatching {
+            val len = errorLogFile.length()
+            if (len > offset && offset >= 0L) {
+                errorLogFile.inputStream().use { input ->
+                    if (offset > 0L) input.skip(offset)
+                    val delta = input.readBytes().toString(Charsets.UTF_8)
+                    val lines = delta.lines().filter { it.isNotBlank() }.takeLast(fallbackMaxLines)
+                    if (lines.isNotEmpty()) return@runCatching lines.joinToString("\n")
+                }
+            }
+            errorLogFile.readLines().filter { it.isNotBlank() }.takeLast(fallbackMaxLines).joinToString("\n")
+        }.getOrDefault("")
+    }
+
+    private fun formatFailureDetail(stderr: String, stdout: String, errorLogOffset: Long): String {
+        val processOut = (stderr + "\n" + stdout).trim()
+        if (processOut.isNotBlank()) return processOut
+        val logOut = readErrorLogSince(errorLogOffset, 12)
+        return logOut.ifBlank { "Check mysql-error.log for details." }
+    }
 
     private fun readCombinedStartupError(stderrLog: File): String {
         val errTail = errorLogFile.takeIf { it.exists() }?.readLines()?.takeLast(8)?.joinToString("\n").orEmpty()

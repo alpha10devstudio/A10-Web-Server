@@ -1,5 +1,6 @@
 package com.alpha10.webserver.presentation.dashboard
 
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -22,12 +23,15 @@ import com.alpha10.webserver.domain.model.MariaDbSettings
 import com.alpha10.webserver.domain.model.MySqlSettings
 import com.alpha10.webserver.domain.model.PhpIniSettings
 import com.alpha10.webserver.domain.model.SqlExecutionResult
+import com.alpha10.webserver.infrastructure.logging.A10LogExporter
 import com.alpha10.webserver.infrastructure.nativebridge.NativeProcessSupervisor
 import com.alpha10.webserver.infrastructure.storage.AppUserSettings
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -712,6 +716,83 @@ class DashboardViewModel(
 
     fun clearLogs() {
         coreManager.logger.clearInMemory()
+    }
+
+    fun exportVisibleLogs(
+        context: Context,
+        title: String,
+        entries: List<LogEntry>,
+        toDownloads: Boolean
+    ) {
+        viewModelScope.launch {
+            val fileName = A10LogExporter.timestampedFileName("a10_${title.lowercase().replace(' ', '_')}")
+            val content = withContext(Dispatchers.IO) {
+                A10LogExporter.formatLogEntries(title, entries)
+            }
+            deliverExport(context, fileName, content, "Share $title", toDownloads)
+        }
+    }
+
+    fun exportServiceLogs(
+        context: Context,
+        serviceKey: String,
+        toDownloads: Boolean
+    ) {
+        viewModelScope.launch {
+            val fileName = A10LogExporter.timestampedFileName("a10_${serviceKey}_logs")
+            val content = withContext(Dispatchers.IO) {
+                A10LogExporter.collectServiceLogBundle(coreManager.storageManager, serviceKey)
+            }
+            deliverExport(context, fileName, content, "Share ${serviceKey.uppercase()} Logs", toDownloads)
+        }
+    }
+
+    fun exportDiagnosticsReport(
+        context: Context,
+        toDownloads: Boolean
+    ) {
+        viewModelScope.launch {
+            val fileName = A10LogExporter.timestampedFileName("a10_diagnostics")
+            val content = withContext(Dispatchers.IO) {
+                A10LogExporter.buildDiagnosticsReport(
+                    storageManager = coreManager.storageManager,
+                    statuses = engineStatuses.value,
+                    activeWebEngine = activeWebEngine.value,
+                    webPort = nginxPort.value,
+                    allowLan = allowLanAccess.value,
+                    isNativeCoreLoaded = isNativeBridgeLoaded,
+                    diagnostics = diagnostics.value,
+                    logs = logs.value
+                )
+            }
+            deliverExport(context, fileName, content, "Share A10 Diagnostics", toDownloads)
+        }
+    }
+
+    private suspend fun deliverExport(
+        context: Context,
+        fileName: String,
+        content: String,
+        chooserTitle: String,
+        toDownloads: Boolean
+    ) {
+        if (toDownloads) {
+            val res = withContext(Dispatchers.IO) {
+                A10LogExporter.saveToDownloads(context.applicationContext, fileName, content)
+            }
+            res.onSuccess { location ->
+                notifyBanner("Saved log to $location", false)
+            }.onFailure { err ->
+                notifyBanner("Export failed: ${err.message ?: "unable to save file"}", true)
+            }
+        } else {
+            val res = withContext(Dispatchers.IO) {
+                A10LogExporter.shareTextFile(context, fileName, content, chooserTitle)
+            }
+            res.onFailure { err ->
+                notifyBanner("Share failed: ${err.message ?: "no app available"}", true)
+            }
+        }
     }
 
     fun dismissBanner() {

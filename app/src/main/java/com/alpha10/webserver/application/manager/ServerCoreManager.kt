@@ -839,7 +839,7 @@ class ServerCoreManager(
     suspend fun validateMariaDbConfig(): Result<Unit> {
         val res = mariaDbEngine.validate()
         if (res.isSuccess) {
-            logger.info("mariadb", "MariaDB configuration validation (--validate-config) passed")
+            logger.info("mariadb", "MariaDB configuration validation (--verbose --help) passed")
         } else {
             logger.error("mariadb", "MariaDB config validation failed: ${res.exceptionOrNull()?.message}")
         }

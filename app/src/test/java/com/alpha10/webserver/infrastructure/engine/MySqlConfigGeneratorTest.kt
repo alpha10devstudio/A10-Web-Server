@@ -31,7 +31,7 @@ class MySqlConfigGeneratorTest {
         assertTrue(cnf.contains("innodb_use_native_aio=0"))
         assertTrue(cnf.contains("innodb_flush_method=fsync"))
         assertTrue(cnf.contains("innodb_redo_log_capacity=33554432"))
-        assertTrue(cnf.contains("mysqlx=0"))
+        assertFalse("MySQL is built with -DWITH_MYSQLX=OFF so my.cnf must not emit mysqlx=0", cnf.contains("mysqlx="))
         assertTrue(cnf.contains("local_infile=0"))
         assertTrue(cnf.contains("symbolic-links=0"))
         assertFalse("MySQL config must never overlap with MariaDB storage", cnf.contains("database/mariadb"))

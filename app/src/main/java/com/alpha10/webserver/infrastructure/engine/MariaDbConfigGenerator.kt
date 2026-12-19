@@ -58,6 +58,7 @@ object MariaDbConfigGenerator {
             |skip-name-resolve=1
             |local_infile=0
             |symbolic-links=0
+            |loose-simple-password-check=OFF
             |
             |[mysqld]
             |datadir=${dataDir.absolutePath}

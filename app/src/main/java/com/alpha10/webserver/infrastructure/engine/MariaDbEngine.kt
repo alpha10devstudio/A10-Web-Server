@@ -67,6 +67,9 @@ class MariaDbEngine(
     private val systemTablesMarkerDir: File
         get() = File(storageManager.mariadbDataDir, "mysql")
 
+    private val initMarkerFile: File
+        get() = File(storageManager.mariadbDataDir, ".a10_initialized")
+
     fun configureSettings(settings: MariaDbSettings): Result<Unit> = runCatching {
         require(settings.port in 1024..65535) { "MariaDB port must be between 1024 and 65535" }
         currentSettings = settings
@@ -92,6 +95,7 @@ class MariaDbEngine(
 
                 extractShareAssetsInternal()
                 writeMyCnf(overwrite = !myCnfFile.exists())
+                ensureMyCnfCompatibility()
                 if (!clientCnfFile.exists()) {
                     writeAdminClientCnf("")
                 } else {
@@ -101,7 +105,7 @@ class MariaDbEngine(
                 val verRes = NativeProcessSupervisor.nativeExecSync(
                     executablePath = bin.absolutePath,
                     args = arrayOf("--version"),
-                    envVars = emptyArray(),
+                    envVars = buildEnvVars(),
                     workingDir = storageManager.mariadbRuntimeDir.absolutePath
                 )
                 val verCombined = (verRes.stdout + "\n" + verRes.stderr).trim()
@@ -145,6 +149,7 @@ class MariaDbEngine(
 
                 extractShareAssetsInternal()
                 writeMyCnf(overwrite = !myCnfFile.exists())
+                ensureMyCnfCompatibility()
                 if (!clientCnfFile.exists()) {
                     writeAdminClientCnf("")
                 }
@@ -169,7 +174,7 @@ class MariaDbEngine(
                 val spawnedPid = NativeProcessSupervisor.nativeSpawnDaemon(
                     executablePath = bin.absolutePath,
                     args = arrayOf("--defaults-file=${myCnfFile.absolutePath}"),
-                    envVars = emptyArray(),
+                    envVars = buildEnvVars(),
                     workingDir = storageManager.mariadbRuntimeDir.absolutePath,
                     stdoutLogPath = stdoutLog.absolutePath,
                     stderrLogPath = stderrLog.absolutePath
@@ -557,7 +562,14 @@ class MariaDbEngine(
             "Missing MariaDB bootstrap SQL assets (mysql_system_tables.sql / mysql_system_tables_data.sql)."
         }
 
+        // Clean incomplete data-dir files left by an interrupted/failed bootstrap
+        val existingEntries = storageManager.mariadbDataDir.listFiles().orEmpty()
+        if (existingEntries.isNotEmpty() && !isDataDirectoryInitialized()) {
+            existingEntries.forEach { it.deleteRecursively() }
+        }
+
         val bootstrapSqlFile = File(storageManager.mariadbTempDir, "bootstrap_init.sql")
+        val errorLogOffset = errorLogFile.takeIf { it.exists() }?.length() ?: 0L
         try {
             bootstrapSqlFile.writeText(buildString {
                 appendLine("CREATE DATABASE IF NOT EXISTS mysql;")
@@ -576,16 +588,19 @@ class MariaDbEngine(
                 args = arrayOf(
                     "--defaults-file=${myCnfFile.absolutePath}",
                     "--bootstrap",
-                    "--loose-skip-innodb-buffer-pool-load-at-startup"
+                    "--loose-skip-innodb-buffer-pool-load-at-startup",
+                    "--loose-simple-password-check=OFF"
                 ),
-                envVars = emptyArray(),
+                envVars = buildEnvVars(),
                 workingDir = storageManager.mariadbRuntimeDir.absolutePath,
                 stdinFilePath = bootstrapSqlFile.absolutePath,
                 stdoutFilePath = null
             )
             if (res.exitCode != 0) {
-                error("MariaDB bootstrap failed (code=${res.exitCode}): ${(res.stderr + "\n" + res.stdout).trim()}")
+                val detail = formatFailureDetail(res.stderr, res.stdout, errorLogOffset)
+                error("MariaDB bootstrap failed (code=${res.exitCode}): $detail")
             }
+            initMarkerFile.writeText("ok\n")
             logger.info("mariadb", "Bootstrapped MariaDB system tables in ${storageManager.mariadbDataDir.absolutePath}")
         } finally {
             bootstrapSqlFile.delete()
@@ -622,17 +637,30 @@ class MariaDbEngine(
         require(myCnfFile.exists()) {
             "my.cnf missing at ${myCnfFile.absolutePath}"
         }
-        val res = NativeProcessSupervisor.nativeExecSync(
-            executablePath = bin.absolutePath,
-            args = arrayOf(
-                "--defaults-file=${myCnfFile.absolutePath}",
-                "--validate-config"
-            ),
-            envVars = emptyArray(),
-            workingDir = storageManager.mariadbRuntimeDir.absolutePath
-        )
-        if (res.exitCode != 0) {
-            error("mariadbd --validate-config failed (code=${res.exitCode}): ${(res.stderr + "\n" + res.stdout).trim()}")
+        ensureMyCnfCompatibility()
+        // MariaDB 10.11 does not support MySQL 8.0's --validate-config flag;
+        // --verbose --help parses defaults-file, initializes plugin options, validates all options, and exits 0.
+        val helpOutFile = File(storageManager.mariadbTempDir, "mariadb_validate_out.tmp")
+        val errorLogOffset = errorLogFile.takeIf { it.exists() }?.length() ?: 0L
+        try {
+            val res = NativeProcessSupervisor.nativeExecWithIo(
+                executablePath = bin.absolutePath,
+                args = arrayOf(
+                    "--defaults-file=${myCnfFile.absolutePath}",
+                    "--verbose",
+                    "--help"
+                ),
+                envVars = buildEnvVars(),
+                workingDir = storageManager.mariadbRuntimeDir.absolutePath,
+                stdinFilePath = null,
+                stdoutFilePath = helpOutFile.absolutePath
+            )
+            if (res.exitCode != 0) {
+                val detail = formatFailureDetail(res.stderr, res.stdout, errorLogOffset)
+                error("mariadbd config validation failed (code=${res.exitCode}): $detail")
+            }
+        } finally {
+            helpOutFile.delete()
         }
     }
 
@@ -689,9 +717,67 @@ class MariaDbEngine(
     }
 
     private fun isDataDirectoryInitialized(): Boolean =
-        systemTablesMarkerDir.isDirectory &&
+        initMarkerFile.exists() &&
+            systemTablesMarkerDir.isDirectory &&
             (File(systemTablesMarkerDir, "global_priv.frm").exists() ||
                 File(systemTablesMarkerDir, "user.frm").exists())
+
+    private fun buildEnvVars(): Array<String> = arrayOf(
+        "TMPDIR=${storageManager.mariadbTempDir.absolutePath}",
+        "TEMP=${storageManager.mariadbTempDir.absolutePath}",
+        "HOME=${storageManager.mariadbRuntimeDir.absolutePath}"
+    )
+
+    private fun ensureMyCnfCompatibility() {
+        if (!myCnfFile.exists()) return
+        val content = runCatching { myCnfFile.readText() }.getOrNull() ?: return
+        if (content.contains("simple-password-check", ignoreCase = true) ||
+            content.contains("simple_password_check", ignoreCase = true)
+        ) {
+            return
+        }
+        val lines = content.lines().toMutableList()
+        val sectionIdx = lines.indexOfFirst { it.trim().equals("[mariadbd]", ignoreCase = true) }
+        if (sectionIdx >= 0) {
+            lines.add(sectionIdx + 1, "loose-simple-password-check=OFF")
+        } else {
+            lines.add(0, "[mariadbd]")
+            lines.add(1, "loose-simple-password-check=OFF")
+        }
+        myCnfFile.writeText(lines.joinToString("\n").trimEnd() + "\n")
+        logger.info("mariadb", "Added loose-simple-password-check=OFF to existing my.cnf")
+    }
+
+    private fun readErrorLogSince(offset: Long, fallbackMaxLines: Int = 12): String {
+        if (!errorLogFile.exists()) return ""
+        return runCatching {
+            val len = errorLogFile.length()
+            if (len > offset && offset >= 0L) {
+                errorLogFile.inputStream().use { input ->
+                    if (offset > 0L) input.skip(offset)
+                    val delta = input.readBytes().toString(Charsets.UTF_8)
+                    val lines = delta.lines().filter { it.isNotBlank() }.takeLast(fallbackMaxLines)
+                    if (lines.isNotEmpty()) return@runCatching lines.joinToString("\n")
+                }
+            }
+            errorLogFile.readLines().filter { it.isNotBlank() }.takeLast(fallbackMaxLines).joinToString("\n")
+        }.getOrDefault("")
+    }
+
+    private fun formatFailureDetail(stderr: String, stdout: String, errorLogOffset: Long): String {
+        val logOut = readErrorLogSince(errorLogOffset, 12)
+        val combinedLines = (logOut + "\n" + stderr + "\n" + stdout)
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        // Android sandboxes deny MAC address reads, causing a harmless non-fatal line before the real error.
+        val meaningful = combinedLines.filterNot {
+            it.contains("feedback plugin: failed to retrieve the MAC address", ignoreCase = true)
+        }
+        val selected = meaningful.ifEmpty { combinedLines }
+        return selected.takeLast(12).joinToString("\n").ifBlank { "Check mariadb-error.log for details." }
+    }
 
     private fun readCombinedStartupError(stderrLog: File): String {
         val errTail = errorLogFile.takeIf { it.exists() }?.readLines()?.takeLast(8)?.joinToString("\n").orEmpty()

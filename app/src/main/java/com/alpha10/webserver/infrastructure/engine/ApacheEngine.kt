@@ -117,7 +117,7 @@ class ApacheEngine(
                 val verRes = NativeProcessSupervisor.nativeExecSync(
                     executablePath = bin.absolutePath,
                     args = arrayOf("-v"),
-                    envVars = emptyArray(),
+                    envVars = buildEnvVars(),
                     workingDir = storageManager.apacheRuntimeDir.absolutePath
                 )
                 val combined = (verRes.stdout + "\n" + verRes.stderr).trim()
@@ -134,7 +134,7 @@ class ApacheEngine(
                         "-d", storageManager.apacheRuntimeDir.absolutePath,
                         "-f", confFile.absolutePath
                     ),
-                    envVars = emptyArray(),
+                    envVars = buildEnvVars(),
                     workingDir = storageManager.apacheRuntimeDir.absolutePath
                 )
                 if (modRes.exitCode == 0) {
@@ -200,6 +200,9 @@ class ApacheEngine(
 
                 val stdoutLog = File(storageManager.getLogDir("apache"), "stdout.log")
                 val stderrLog = File(storageManager.getLogDir("apache"), "stderr.log")
+                val errorLogOffset = errorLogFile.takeIf { it.exists() }?.length() ?: 0L
+                val stdoutOffset = stdoutLog.takeIf { it.exists() }?.length() ?: 0L
+                val stderrOffset = stderrLog.takeIf { it.exists() }?.length() ?: 0L
 
                 val spawnedPid = NativeProcessSupervisor.nativeSpawnDaemon(
                     executablePath = bin.absolutePath,
@@ -208,7 +211,7 @@ class ApacheEngine(
                         "-f", confFile.absolutePath,
                         "-DFOREGROUND"
                     ),
-                    envVars = emptyArray(),
+                    envVars = buildEnvVars(),
                     workingDir = storageManager.apacheRuntimeDir.absolutePath,
                     stdoutLogPath = stdoutLog.absolutePath,
                     stderrLogPath = stderrLog.absolutePath
@@ -223,8 +226,14 @@ class ApacheEngine(
 
                 if (!NativeProcessSupervisor.nativeIsProcessAlive(spawnedPid)) {
                     currentPid = null
-                    val errDetail = stderrLog.takeIf { it.exists() }?.readText()?.takeLast(500).orEmpty()
-                    error("Apache httpd exited immediately after launch. ${errDetail.ifBlank { "Check apache error.log for details." }}")
+                    val errDetail = readCombinedStartupError(
+                        stderrLog = stderrLog,
+                        stdoutLog = stdoutLog,
+                        errorLogOffset = errorLogOffset,
+                        stderrOffset = stderrOffset,
+                        stdoutOffset = stdoutOffset
+                    )
+                    error("Apache httpd exited immediately after launch. $errDetail")
                 }
 
                 currentState = EngineState.RUNNING
@@ -312,7 +321,7 @@ class ApacheEngine(
                 "-d", storageManager.apacheRuntimeDir.absolutePath,
                 "-f", confFile.absolutePath
             ),
-            envVars = emptyArray(),
+            envVars = buildEnvVars(),
             workingDir = storageManager.apacheRuntimeDir.absolutePath
         )
         if (res.exitCode != 0) {
@@ -410,6 +419,45 @@ class ApacheEngine(
             }
         }
         return null
+    }
+
+    private fun buildEnvVars(): Array<String> = arrayOf(
+        "TMPDIR=${storageManager.apacheTempDir.absolutePath}",
+        "TEMP=${storageManager.apacheTempDir.absolutePath}",
+        "HOME=${storageManager.apacheRuntimeDir.absolutePath}"
+    )
+
+    private fun readFileDeltaOrTail(file: File, offset: Long, maxLines: Int = 10): String {
+        if (!file.exists()) return ""
+        return runCatching {
+            val len = file.length()
+            if (len > offset && offset >= 0L) {
+                file.inputStream().use { input ->
+                    if (offset > 0L) input.skip(offset)
+                    val delta = input.readBytes().toString(Charsets.UTF_8)
+                    val lines = delta.lines().filter { it.isNotBlank() }.takeLast(maxLines)
+                    if (lines.isNotEmpty()) return@runCatching lines.joinToString("\n")
+                }
+            }
+            file.readLines().filter { it.isNotBlank() }.takeLast(maxLines).joinToString("\n")
+        }.getOrDefault("")
+    }
+
+    private fun readCombinedStartupError(
+        stderrLog: File,
+        stdoutLog: File,
+        errorLogOffset: Long,
+        stderrOffset: Long,
+        stdoutOffset: Long
+    ): String {
+        val errorTail = readFileDeltaOrTail(errorLogFile, errorLogOffset, 10)
+        val stderrTail = readFileDeltaOrTail(stderrLog, stderrOffset, 8)
+        val stdoutTail = readFileDeltaOrTail(stdoutLog, stdoutOffset, 6)
+        val combined = listOf(errorTail, stderrTail, stdoutTail)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("\n")
+        return combined.ifBlank { "Check apache error.log for details." }
     }
 
     private fun isAliveInternal(): Boolean {

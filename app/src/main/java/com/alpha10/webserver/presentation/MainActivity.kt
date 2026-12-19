@@ -52,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -656,6 +657,7 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
             }
 
             composable(A10Tab.CONSOLE.route) {
+                val consoleContext = LocalContext.current
                 ConsoleScreen(
                     statuses = statuses,
                     activeWebEngine = activeWebEngine,
@@ -680,7 +682,16 @@ private fun A10MainScaffold(viewModel: DashboardViewModel) {
                     onRunDiagnostics = viewModel::runDiagnostics,
                     onRefreshStatuses = viewModel::refresh,
                     onNotify = viewModel::notifyBanner,
-                    onClearLogs = viewModel::clearLogs
+                    onClearLogs = viewModel::clearLogs,
+                    onExportVisibleLogs = { title, entries, toDownloads ->
+                        viewModel.exportVisibleLogs(consoleContext, title, entries, toDownloads)
+                    },
+                    onExportServiceLogs = { serviceKey, toDownloads ->
+                        viewModel.exportServiceLogs(consoleContext, serviceKey, toDownloads)
+                    },
+                    onExportDiagnostics = { toDownloads ->
+                        viewModel.exportDiagnosticsReport(consoleContext, toDownloads)
+                    }
                 )
             }
 

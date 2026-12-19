@@ -19,14 +19,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -39,6 +43,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -65,6 +70,7 @@ import com.alpha10.webserver.domain.model.EngineType
 import com.alpha10.webserver.domain.model.LocalWebsite
 import com.alpha10.webserver.domain.model.LogEntry
 import com.alpha10.webserver.domain.model.LogSeverity
+import com.alpha10.webserver.infrastructure.logging.A10LogExporter
 import com.alpha10.webserver.presentation.components.A10SummaryTile
 import com.alpha10.webserver.presentation.components.StatusDotPill
 import com.alpha10.webserver.presentation.theme.A10BgDeep
@@ -116,7 +122,10 @@ fun ConsoleScreen(
     onRunDiagnostics: () -> Unit,
     onRefreshStatuses: () -> Unit,
     onNotify: (String, Boolean) -> Unit,
-    onClearLogs: () -> Unit
+    onClearLogs: () -> Unit,
+    onExportVisibleLogs: (String, List<LogEntry>, Boolean) -> Unit,
+    onExportServiceLogs: (String, Boolean) -> Unit,
+    onExportDiagnostics: (Boolean) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -127,6 +136,9 @@ fun ConsoleScreen(
     var frozenLogs by remember { mutableStateOf<List<LogEntry>>(emptyList()) }
     var errorSearchQuery by remember { mutableStateOf("") }
     var commandInput by remember { mutableStateOf("") }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var showDiagnosticsExportDialog by remember { mutableStateOf(false) }
+    var selectedExportService by remember { mutableStateOf("all") }
     val appShellHistory = remember {
         mutableStateListOf("help", "status", "nginx -t", "httpd -t", "mariadb --validate", "mysql --validate", "sites")
     }
@@ -235,7 +247,7 @@ fun ConsoleScreen(
                 onValidateApache()
             }
             "mariadb --validate", "mariadbd --validate-config" -> {
-                terminalLines.add("Running native mariadbd --validate-config (check Live Logs)...")
+                terminalLines.add("Running native mariadbd --verbose --help (check Live Logs)...")
                 onValidateMariaDb()
             }
             "mysql --validate", "mysqld --validate-config" -> {
@@ -408,7 +420,10 @@ fun ConsoleScreen(
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             OutlinedButton(
                                 onClick = {
                                     if (!logsPaused) {
@@ -435,6 +450,15 @@ fun ConsoleScreen(
                                 Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Refresh", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { showExportDialog = true },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, A10PrimaryBlue.copy(alpha = 0.6f))
+                            ) {
+                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Export", fontSize = 12.sp)
                             }
                             OutlinedButton(
                                 onClick = onClearLogs,
@@ -694,6 +718,16 @@ fun ConsoleScreen(
                                     Text("Copy Report", fontSize = 12.sp)
                                 }
                             }
+                            OutlinedButton(
+                                onClick = { showDiagnosticsExportDialog = true },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, A10PrimaryBlue.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Export Diagnostics (.txt)", fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -733,6 +767,142 @@ fun ConsoleScreen(
         }
 
         item { Spacer(modifier = Modifier.height(8.dp)) }
+    }
+
+    if (showExportDialog) {
+        val currentTabLabel = if (activeTab == ConsoleTab.ERROR_LOGS) "Error Logs" else "Live Logs"
+        val currentEntriesChrono = visibleLogs.asReversed()
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            containerColor = A10SurfaceSlate,
+            title = { Text("Export Logs (.txt)", color = A10TextPrimary) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Current Tab: $currentTabLabel (${currentEntriesChrono.size} entries)",
+                        color = A10TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                showExportDialog = false
+                                onExportVisibleLogs(currentTabLabel, currentEntriesChrono, true)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Save", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showExportDialog = false
+                                onExportVisibleLogs(currentTabLabel, currentEntriesChrono, false)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, A10SurfaceBorder),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Share", fontSize = 12.sp)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Raw Engine Log Files",
+                        color = A10TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        A10LogExporter.serviceOptions.forEach { option ->
+                            FilterChip(
+                                selected = selectedExportService == option.key,
+                                onClick = { selectedExportService = option.key },
+                                label = { Text(option.label, fontSize = 11.sp) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                showExportDialog = false
+                                onExportServiceLogs(selectedExportService, true)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Save File", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showExportDialog = false
+                                onExportServiceLogs(selectedExportService, false)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, A10SurfaceBorder),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Share File", fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExportDialog = false }) {
+                    Text("Close", color = A10TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showDiagnosticsExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiagnosticsExportDialog = false },
+            containerColor = A10SurfaceSlate,
+            title = { Text("Export Diagnostics (.txt)", color = A10TextPrimary) },
+            text = {
+                Text(
+                    text = "Includes service status, versions, ports, config file paths, diagnostic checks, last 200 log entries, and engine error log tails.",
+                    color = A10TextSecondary,
+                    fontSize = 12.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiagnosticsExportDialog = false
+                        onExportDiagnostics(true)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = A10PrimaryBlue)
+                ) {
+                    Text("Save to Downloads", fontSize = 12.sp)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        showDiagnosticsExportDialog = false
+                        onExportDiagnostics(false)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, A10SurfaceBorder)
+                ) {
+                    Text("Share", fontSize = 12.sp)
+                }
+            }
+        )
     }
 }
 

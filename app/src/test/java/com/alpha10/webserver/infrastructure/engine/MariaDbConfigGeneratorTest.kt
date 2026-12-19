@@ -31,6 +31,7 @@ class MariaDbConfigGeneratorTest {
         assertTrue(cnf.contains("innodb_flush_method=fsync"))
         assertTrue(cnf.contains("local_infile=0"))
         assertTrue(cnf.contains("symbolic-links=0"))
+        assertTrue(cnf.contains("loose-simple-password-check=OFF"))
         assertFalse("MariaDB config must never overlap with MySQL storage", cnf.contains("database/mysql"))
     }
 

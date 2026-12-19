@@ -54,7 +54,6 @@ object MySqlConfigGenerator {
             |innodb_flush_method=fsync
             |innodb_file_per_table=1
             |
-            |mysqlx=0
             |skip-name-resolve=1
             |local_infile=0
             |symbolic-links=0
